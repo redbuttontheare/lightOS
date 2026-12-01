@@ -1,5 +1,5 @@
 return {
-    { name = "lightOS(gelaxy boot)", kernel_path = "/lightOS/gb.lua" },
+    { name = "lightOS", kernel_path = "/lightOS/gb.lua" },
     { name = "lightOS recovery mode", kernel_path = "/lightOS/rcm.lua" }
 }
 

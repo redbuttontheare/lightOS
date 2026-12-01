@@ -18,10 +18,10 @@ local Checkbox = dofile("/tmp/gl/checkbox.lua")
 local Textbox = dofile("/tmp/gl/textbox.lua")
 local Textlistbox = dofile("/tmp/gl/textlistbox.lua")
 
-local lv = 17.0
-local gv = 2.0
+local lv = 18.0
+local gv = 3.0
 local kv = 11.5
-local usrmgr_ver = 0.3
+local usrmgr_ver = 1.0
 local pkg_ver = 0.3
 
 term.setPaletteColor(colors.purple, BghexValue)
@@ -172,8 +172,6 @@ local function install_files()
     downloadWithLog("bin/usermgr", "/bin/usermgr")
     downloadWithLog("bin/fetch", "/bin/fetch")
     downloadWithLog("bin/pastebin", "/bin/pastebin")
-    downloadWithLog("bin/ln", "/bin/ln")
-    downloadWithLog("bin/lnr", "/bin/lnr")
     downloadWithLog("bin/id", "/bin/id")
     downloadWithLog("bin/larc", "/bin/larc")
     downloadWithLog("bin/echo", "/bin/echo")
@@ -195,6 +193,7 @@ local function install_files()
     downloadWithLog("lightOS/system.lua", "/lightOS/system.lua")
     downloadWithLog("lib/archive.lua", "/lib/archive.lua")
     downloadWithLog("lib/task.lua", "/lib/task.lua")
+    downloadWithLog("lib/ldns.lua", "/lib/ldns.lua")
 
     -- gelaxy window meneger libs
 
@@ -207,6 +206,7 @@ local function install_files()
     downloadWithLog("lib/gelaxy/textlistbox.lua", "/lib/gelaxy/textlistbox.lua")
     downloadWithLog("lib/gelaxy/dialog.lua", "/lib/gelaxy/dialog.lua")
     downloadWithLog("lib/gelaxy/progressbar.lua", "/lib/gelaxy/progressbar.lua")
+    downloadWithLog("lib/gelaxy/menubar.lua", "/lib/gelaxy/menubar.lua")
 
     -- gelaxy bootloader
 
@@ -222,7 +222,6 @@ local function install_files()
 
     fs.makeDir("apps/lightWeb")
     downloadWithLog("apps/lightWeb/lweb.lua", "/apps/lightWeb/lweb.lua")
-
 
     term.setBackgroundColor(baseblue)
     cls()

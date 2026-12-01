@@ -27,7 +27,20 @@ pastebin run 7pwFMZW8
 ## Changes:
 ```
 
-New command 
-snowfall
+New packages:
+pineapple (to install run "pkg-get"(to update package meneger to last version) then "pkg install pineapple"(To install package))
+pineapple is open-source project meneger than in next updates it be like squeak smalltalk
+
+Core (to install run "pkg-get"(to update package meneger to last version) then "pkg install core"(To install package))
+Core commands:
+  lweb-gui - a gui version of /apps/lightWeb/lweb.lua with bookmarks and more
+  ldns-server - run dns server need to make site
+  lserver a basicaly host for sites but need ldns-server
+
+usermgr v1.0:
+added passwords!
+And ui window for login
+commands:
+  usermgr passwd <username> changes password for user
 
 ```

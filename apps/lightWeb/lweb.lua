@@ -13,6 +13,7 @@
 local PROTOCOL = "lweb"
 local REQUEST_TIMEOUT = 5
 
+local ldns = dofile("/lib/ldns.lua")
 
 local function openModem()
     local sides = peripheral.getNames()
@@ -31,7 +32,6 @@ if not ok then
     return
 end
 
-
 write("Enter address: ")
 local input = read()
 
@@ -48,8 +48,14 @@ if not hostPart or hostPart == "" then
     return
 end
 
-local ip = "lpage://" .. hostPart
+-- Резолвимо домен через DNS або hosts.cfg
+local resolvedIp, sourceType = ldns.resolve(hostPart)
+local ip = resolvedIp:match("^lpage://") and resolvedIp or ("lpage://" .. resolvedIp)
 local pageName = (pagePart ~= "") and pagePart or nil
+
+if sourceType == "dns" or sourceType == "hosts" or sourceType == "cache" then
+    print("Resolved " .. hostPart .. " -> " .. ip .. " (" .. sourceType .. ")")
+end
 
 print("Looking up " .. ip .. "...")
 local serverId = rednet.lookup(PROTOCOL, ip)
@@ -116,6 +122,8 @@ local pageEnv = setmetatable({
     button = loadGelaxyWidget("button"),
     checkbox = loadGelaxyWidget("checkbox"),
     textbox = loadGelaxyWidget("textbox"),
+    listbox = loadGelaxyWidget("listbox"),
+    textlistbox = loadGelaxyWidget("textlistbox"),
     window = loadGelaxyWidget("window"),
 }, { __index = _G })
 

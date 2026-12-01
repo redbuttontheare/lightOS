@@ -14,35 +14,271 @@ local lapi = dofile("/lib/lapi.lua")
 local args = { ... }
 local subcommand = args[1]
 
+local function hashPassword(str)
+    if not str or str == "" then
+        return ""
+    end
+    local h1 = 5381
+    local h2 = 2166136261
+    for i = 1, #str do
+        local b = string.byte(str, i)
+        h1 = ((h1 * 33) + b) % 4294967296
+        h2 = ((h2 * 16777619) + b) % 4294967296
+    end
+    return string.format("%08x%08x", h1, h2)
+end
+
 local function userExists(username)
     return fs.exists("/home/" .. username) and fs.isDir("/home/" .. username)
 end
 
+local function getUsersList()
+    local users = {}
+    if fs.exists("/home") and fs.isDir("/home") then
+        for _, name in ipairs(fs.list("/home")) do
+            if fs.isDir("/home/" .. name) then
+                table.insert(users, name)
+            end
+        end
+    end
+    table.sort(users)
+    return users
+end
+
+local function saveUserConfig(username, pwdHash)
+    local ucfg = fs.open("/home/" .. username .. "/.user", "w")
+    if not ucfg then
+        return false
+    end
+    ucfg.writeLine("usr=" .. username)
+    if pwdHash and pwdHash ~= "" then
+        ucfg.writeLine("pwd=" .. pwdHash)
+    end
+    ucfg.close()
+    return true
+end
+
 local function login()
-    term.clear()
-    term.setCursorPos(20, 1)
-    print("Enter username to log in")
-    term.setCursorPos(20, 2)
-    term.setTextColor(colors.yellow)
-    write("usermgr> ")
+    local users = getUsersList()
+    if #users == 0 then
+        printError("No users found. Create one with: usermgr add <username>")
+        return
+    end
+
+    local Button = dofile("/lib/gelaxy/button.lua")
+    local Textbox = dofile("/lib/gelaxy/textbox.lua")
+    local Listbox = dofile("/lib/gelaxy/listbox.lua")
+    local Checkbox = dofile("/lib/gelaxy/checkbox.lua")
+
+    local pcfg = fs.exists("/lightOS/config.cfg") and lapi.loadConfig("/lightOS/config.cfg") or {}
+    local osVer = pcfg.ver or ""
+
+    local selectedUser = users[1]
+    local realPassword = ""
+    local showPassword = false
+    local statusMsg = ""
+    local statusColor = colors.red
+    local loggedIn = false
+
+    local function getUserCfg(uname)
+        if not uname then return {} end
+        local cfgPath = "/home/" .. uname .. "/.user"
+        if fs.exists(cfgPath) then
+            return lapi.loadConfig(cfgPath) or {}
+        end
+        return {}
+    end
+
+    local w, h = term.getSize()
+    local cardW = math.min(44, w - 2)
+    local cardH = 14
+    local cardX = math.floor((w - cardW) / 2) + 1
+    local cardY = math.max(2, math.floor((h - cardH) / 2) + 1)
+
+    local listW = 14
+    local listH = 8
+    local listX = cardX + 2
+    local listY = cardY + 3
+
+    local formX = listX + listW + 2
+    local formW = cardW - listW - 6
+
+    local pwdBox
+
+    local function syncPasswordDisplay()
+        if not pwdBox then return end
+        if showPassword then
+            pwdBox:setText(realPassword)
+        else
+            pwdBox:setText(string.rep("*", #realPassword))
+        end
+    end
+
+    local userList = Listbox.new(listX, listY, listW, listH, users, function(item, index)
+        selectedUser = item
+        realPassword = ""
+        statusMsg = ""
+        if pwdBox then
+            pwdBox:setText("")
+        end
+    end)
+
+    pwdBox = Textbox.new(formX, cardY + 5, formW, "", function(newText)
+        if showPassword then
+            realPassword = newText
+        else
+            if #newText < #realPassword then
+                realPassword = realPassword:sub(1, #newText)
+            elseif #newText > #realPassword then
+                local added = newText:sub(#realPassword + 1)
+                realPassword = realPassword .. added
+                syncPasswordDisplay()
+            end
+        end
+    end)
+
+    local showPwdCheck = Checkbox.new(formX, cardY + 7, "Show", false, function(checked)
+        showPassword = checked
+        syncPasswordDisplay()
+    end)
+
+    local function tryLogin()
+        if not selectedUser then
+            statusMsg = "Select a user!"
+            statusColor = colors.red
+            return
+        end
+
+        local uCfg = getUserCfg(selectedUser)
+        if uCfg.pwd and uCfg.pwd ~= "" then
+            if hashPassword(realPassword) ~= uCfg.pwd then
+                statusMsg = "Wrong password!"
+                statusColor = colors.red
+                realPassword = ""
+                pwdBox:setText("")
+                return
+            end
+        end
+
+        loggedIn = true
+    end
+
+    local loginBtn = Button.new(formX, cardY + 9, math.min(11, formW), "Login", colors.green, colors.white, tryLogin)
+    local rebootBtn = Button.new(2, h, 8, "Reboot", colors.orange, colors.white, function() os.reboot() end)
+    local shutdownBtn = Button.new(11, h, 10, "Shutdown", colors.red, colors.white, function() os.shutdown() end)
+
+    local function drawRect(x, y, rw, rh, bg)
+        term.setBackgroundColor(bg)
+        for row = y, y + rh - 1 do
+            term.setCursorPos(x, row)
+            term.write(string.rep(" ", rw))
+        end
+    end
+
+    local function redraw()
+        term.setCursorBlink(false)
+        drawRect(1, 1, w, h, colors.gray)
+
+        drawRect(1, 1, w, 1, colors.blue)
+        term.setCursorPos(2, 1)
+        term.setTextColor(colors.white)
+        term.write("lightOS " .. (osVer ~= "" and ("v" .. osVer) or "Login"))
+
+        drawRect(cardX, cardY, cardW, cardH, colors.black)
+        drawRect(cardX, cardY, cardW, 1, colors.blue)
+        term.setCursorPos(cardX + 2, cardY)
+        term.setTextColor(colors.white)
+        term.write("Sign In")
+
+        term.setBackgroundColor(colors.black)
+        term.setTextColor(colors.lightGray)
+        term.setCursorPos(listX, cardY + 2)
+        term.write("Users:")
+
+        term.setCursorPos(formX, cardY + 2)
+        term.write("Selected:")
+        term.setTextColor(colors.yellow)
+        term.setCursorPos(formX, cardY + 3)
+        term.write(tostring(selectedUser):sub(1, formW))
+
+        local uCfg = getUserCfg(selectedUser)
+        local hasPwd = (uCfg.pwd and uCfg.pwd ~= "")
+
+        term.setTextColor(colors.lightGray)
+        term.setCursorPos(formX, cardY + 4)
+        term.write(hasPwd and "Password:" or "No password:")
+
+        userList:draw()
+        if hasPwd then
+            pwdBox:draw()
+            showPwdCheck:draw()
+        else
+            drawRect(formX, cardY + 5, formW, 1, colors.gray)
+            term.setCursorPos(formX + 1, cardY + 5)
+            term.setTextColor(colors.lightGray)
+            term.write("Press Login")
+        end
+
+        loginBtn:draw()
+        rebootBtn:draw()
+        shutdownBtn:draw()
+
+        if statusMsg ~= "" then
+            term.setBackgroundColor(colors.black)
+            term.setTextColor(statusColor)
+            term.setCursorPos(cardX + 2, cardY + cardH - 2)
+            term.write(statusMsg:sub(1, cardW - 4))
+        end
+    end
+
+    while not loggedIn do
+        redraw()
+        local event, p1, p2, p3 = os.pullEvent()
+
+        if event == "mouse_click" then
+            local cx, cy = p2, p3
+            userList:handleClick(cx, cy)
+
+            local uCfg = getUserCfg(selectedUser)
+            if uCfg.pwd and uCfg.pwd ~= "" then
+                pwdBox:handleClick(cx, cy)
+                showPwdCheck:handleClick(cx, cy)
+            end
+
+            loginBtn:handleClick(cx, cy)
+            rebootBtn:handleClick(cx, cy)
+            shutdownBtn:handleClick(cx, cy)
+
+        elseif event == "mouse_scroll" then
+            userList:handleScroll(p1, p2, p3)
+
+        elseif event == "char" then
+            local uCfg = getUserCfg(selectedUser)
+            if uCfg.pwd and uCfg.pwd ~= "" then
+                statusMsg = ""
+                pwdBox:handleChar(p1)
+            end
+
+        elseif event == "key" then
+            if p1 == keys.enter then
+                tryLogin()
+            else
+                local uCfg = getUserCfg(selectedUser)
+                if uCfg.pwd and uCfg.pwd ~= "" then
+                    pwdBox:handleKey(p1)
+                end
+            end
+        end
+    end
+
+    term.setCursorBlink(false)
+    term.setBackgroundColor(colors.black)
     term.setTextColor(colors.white)
-
-    local usnl = read()
-
-    if not usnl or usnl == "" then
-        printError("No username entered.")
-        return
-    end
-
-    if not userExists(usnl) then
-        printError("No such user: " .. usnl)
-        return
-    end
-
     term.clear()
-    term.setCursorPos(1,1)
-    _G.currentUser = usnl
-    shell.setDir("/home/" .. usnl)
+    term.setCursorPos(1, 1)
+
+    _G.currentUser = selectedUser
+    shell.setDir("/home/" .. selectedUser)
     shell.run("/lightOS/kernel.lua")
 end
 
@@ -57,15 +293,26 @@ local function create_user(username)
         return false
     end
 
+    write("Enter password (leave empty for no password): ")
+    local pwd1 = read("*")
+    local pwdHash = ""
+
+    if pwd1 and pwd1 ~= "" then
+        write("Confirm password: ")
+        local pwd2 = read("*")
+        if pwd1 ~= pwd2 then
+            printError("Passwords do not match.")
+            return false
+        end
+        pwdHash = hashPassword(pwd1)
+    end
+
     fs.makeDir("/home/" .. username)
 
-    local ucfg1 = fs.open("/home/" .. username .. "/.user", "w")
-    if not ucfg1 then
+    if not saveUserConfig(username, pwdHash) then
         printError("Could not create user config for: " .. username)
         return false
     end
-    ucfg1.writeLine("usr=" .. username)
-    ucfg1.close()
 
     local wlightshl = fs.open("/home/" .. username .. "/.lightshl", "w")
     if not wlightshl then
@@ -86,6 +333,49 @@ local function create_user(username)
     return true
 end
 
+local function change_password(username)
+    if not username or username == "" then
+        printError("Usage: usermgr passwd <username>")
+        return
+    end
+
+    if not userExists(username) then
+        printError("No such user: " .. username)
+        return
+    end
+
+    local userCfgPath = "/home/" .. username .. "/.user"
+    local userCfg = fs.exists(userCfgPath) and lapi.loadConfig(userCfgPath) or {}
+
+    if userCfg.pwd and userCfg.pwd ~= "" then
+        write("Enter current password: ")
+        local oldPwd = read("*")
+        if hashPassword(oldPwd) ~= userCfg.pwd then
+            printError("Incorrect current password.")
+            return
+        end
+    end
+
+    write("Enter new password (leave empty to remove password): ")
+    local newPwd1 = read("*")
+    local newHash = ""
+
+    if newPwd1 and newPwd1 ~= "" then
+        write("Confirm new password: ")
+        local newPwd2 = read("*")
+        if newPwd1 ~= newPwd2 then
+            printError("Passwords do not match.")
+            return
+        end
+        newHash = hashPassword(newPwd1)
+    end
+
+    if saveUserConfig(username, newHash) then
+        print("Password updated for user: " .. username)
+    else
+        printError("Could not update user config.")
+    end
+end
 
 local function delete_user(username)
     if not username or username == "" then
@@ -113,7 +403,6 @@ local function delete_user(username)
     fs.delete("/home/" .. username)
     print("Deleted user: " .. username)
 end
-
 
 local function list_users()
     if not fs.exists("/home") then
@@ -165,6 +454,9 @@ elseif subcommand == "add" then
         print("Created user with name: " .. usnametosend)
     end
 
+elseif subcommand == "passwd" then
+    change_password(args[2])
+
 elseif subcommand == "del" then
     delete_user(args[2])
 
@@ -173,10 +465,11 @@ elseif subcommand == "list" then
 
 else
     print("Usage:")
-    print("  usermgr login          -- the login window")
-    print("  usermgr --version      -- print usermgr version")
-    print("  usermgr curusr         -- displays current user name")
-    print("  usermgr add <username> -- create a user")
-    print("  usermgr del <username> -- delete a user")
-    print("  usermgr list           -- list all users")
+    print("  usermgr login             -- the login window")
+    print("  usermgr --version         -- print usermgr version")
+    print("  usermgr curusr            -- displays current user name")
+    print("  usermgr add <username>    -- create a user")
+    print("  usermgr passwd <username> -- change user password")
+    print("  usermgr del <username>    -- delete a user")
+    print("  usermgr list              -- list all users")
 end

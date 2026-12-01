@@ -1,0 +1,74 @@
+-- Copyright (C) 2026 redbuttontheare@gmail.com
+-- GNU GPL v3.0 or above
+
+local DNS_PROTOCOL = "ldns"
+local DB_PATH = "/dns_records.db"
+local ADMIN_KEY = "3012"
+
+local function openModem()
+    for _, name in ipairs(peripheral.getNames()) do
+        if peripheral.getType(name) == "modem" then
+            rednet.open(name)
+            return true
+        end
+    end
+    return false
+end
+
+local function loadRecords()
+    if not fs.exists(DB_PATH) then
+        return {
+            ["lightos.cc"] = "lpage://10.0.0.1",
+            ["docs.lightos.cc"] = "lpage://10.0.0.2"
+        }
+    end
+    local f = fs.open(DB_PATH, "r")
+    local data = textutils.unserialise(f.readAll())
+    f.close()
+    return type(data) == "table" and data or {}
+end
+
+local function saveRecords(records)
+    local f = fs.open(DB_PATH, "w")
+    f.write(textutils.serialise(records))
+    f.close()
+end
+
+if not openModem() then
+    printError("ldns-server: No modem attached!")
+    return
+end
+
+local records = loadRecords()
+saveRecords(records)
+
+rednet.host(DNS_PROTOCOL, "primary-dns")
+print("[ldns] DNS Server started. Loaded " .. tostring(#records) .. " records.")
+
+while true do
+    local senderId, req = rednet.receive(DNS_PROTOCOL)
+    if type(req) == "table" and req.action then
+        if req.action == "resolve" then
+            local domain = tostring(req.domain or ""):lower()
+            local target = records[domain]
+            if target then
+                rednet.send(senderId, { ok = true, domain = domain, target = target }, DNS_PROTOCOL)
+            else
+                rednet.send(senderId, { ok = false, error = "Domain not found" }, DNS_PROTOCOL)
+            end
+
+        elseif req.action == "register" then
+            if req.key ~= ADMIN_KEY then
+                rednet.send(senderId, { ok = false, error = "Invalid admin key" }, DNS_PROTOCOL)
+            elseif not req.domain or not req.target then
+                rednet.send(senderId, { ok = false, error = "Missing domain or target" }, DNS_PROTOCOL)
+            else
+                local cleanDomain = tostring(req.domain):lower()
+                records[cleanDomain] = tostring(req.target)
+                saveRecords(records)
+                print("[ldns] Registered: " .. cleanDomain .. " -> " .. records[cleanDomain])
+                rednet.send(senderId, { ok = true }, DNS_PROTOCOL)
+            end
+        end
+    end
+end

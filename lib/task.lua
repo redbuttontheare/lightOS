@@ -15,6 +15,25 @@ local function getTasks()
     return _G.taskList
 end
 
+local function createEnv(path, customEnv)
+    local env = setmetatable({}, { __index = _ENV })
+
+    if type(customEnv) == "table" then
+        for k, v in pairs(customEnv) do
+            env[k] = v
+        end
+    end
+
+    local baseShell = env.shell or shell
+    if baseShell then
+        env.shell = setmetatable({
+            getRunningProgram = function() return path end
+        }, { __index = baseShell })
+    end
+
+    return env
+end
+
 local function resumeTask(taskInfo, event)
     if taskInfo.status == "queued" then
         taskInfo.status = "running"
@@ -49,17 +68,20 @@ end
 
 function task.new(name, path, taskType, ...)
     local arguments = pack(...)
+    local taskEnv = createEnv(path)
+
     local newTask = {
         name = name,
         path = path,
         type = taskType,
         status = "queued",
         filter = nil,
-        started = false
+        started = false,
+        env = taskEnv
     }
 
     newTask.coroutine = coroutine.create(function()
-        local ok, result = pcall(shell.run, path, unpackValues(arguments))
+        local ok, result = pcall(os.run, newTask.env, path, unpackValues(arguments))
         if not ok then
             error(result)
         end
@@ -105,7 +127,7 @@ function task.run()
         for _, taskInfo in ipairs(eventTasks) do
             if taskInfo.status == "running"
                 and taskInfo.started
-                and (taskInfo.filter == nil or taskInfo.filter == event[1] or event[1] == "terminate") then
+                and (taskInfo.filter == nil or taskInfo.filter == event or event == "terminate") then
                 resumeTask(taskInfo, event)
             end
         end
@@ -183,3 +205,4 @@ function task.resumeTask(name)
 end
 
 return task
+

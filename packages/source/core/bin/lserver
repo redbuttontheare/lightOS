@@ -10,10 +10,11 @@
 -- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
 -- GNU General Public License for more details.
 
--- lserver.lua - lightWeb server.
+-- lserver.lua - lightWeb server with DNS support.
 
 local PROTOCOL = "lweb"
 local DEFAULT_IP = "localpage:2525"
+local DNS_ADMIN_KEY = "3012"
 
 local function openModem()
     local sides = peripheral.getNames()
@@ -48,10 +49,19 @@ end
 
 local ip = "lpage://" .. customIp
 
+write("Register domain on DNS: ")
+local domainName = read()
+
 
 local function resolvePagePath(pageName)
     local fileName = (pageName == nil or pageName == "") and "index" or pageName
-    return fs.combine(siteDir, fileName .. ".lua")
+    local fullPath = fs.combine(siteDir, fileName .. ".lua")
+    local normalizedSiteDir = fs.combine(siteDir, "")
+
+    if fullPath ~= normalizedSiteDir and not fullPath:match("^" .. normalizedSiteDir:gsub("([^%w])", "%%%1") .. "/") then
+        return nil
+    end
+    return fullPath
 end
 
 local statePath = fs.combine(siteDir, ".state.lua")
@@ -86,10 +96,26 @@ end
 
 rednet.host(PROTOCOL, ip)
 
+local registeredDomain = nil
+if domainName and domainName ~= "" and fs.exists("/lib/ldns.lua") then
+    local ldns = dofile("/lib/ldns.lua")
+    local dnsOk, dnsErr = ldns.register(domainName, ip, DNS_ADMIN_KEY)
+    if dnsOk then
+        registeredDomain = domainName:lower()
+    else
+        printError("DNS Warning: " .. tostring(dnsErr))
+    end
+end
+
 term.setTextColor(colors.green)
 print("lserver running")
 term.setTextColor(colors.white)
 print("Address: " .. ip)
+if registeredDomain then
+    term.setTextColor(colors.cyan)
+    print("Domain:  " .. registeredDomain)
+    term.setTextColor(colors.white)
+end
 print("Files:   " .. siteDir)
 print("Modem:   " .. modemSide)
 print("")
@@ -104,7 +130,10 @@ while true do
         if request.action == "getPage" then
             local pagePath = resolvePagePath(request.page)
 
-            if not fs.exists(pagePath) then
+            if not pagePath then
+                response.ok = false
+                response.error = "Access denied: invalid page path"
+            elseif not fs.exists(pagePath) then
                 response.ok = false
                 response.error = "Page not found: " .. tostring(request.page or "index")
             else

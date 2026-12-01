@@ -1,0 +1,14 @@
+local lapi = dofile("/lib/lapi.lua")
+local cfg = lapi.loadConfig("/.var/ldk/ldk.cfg")
+local ver = cfg.ver
+local args = { ... }
+
+local subcommand = args[1]
+
+if subcommand == "ver" then
+    print("lightOS developement kit v" .. ver)
+elseif subcommand == "help" then
+    print("lightOS developement kit:")
+    print("  ldk ver - shows version")
+    print("  ldk help - show this window")
+end

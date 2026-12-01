@@ -19,6 +19,15 @@ local tabs = {}
 local nextId = 1
 local focusedId = nil
 
+local function pack(...)
+    return { n = select("#", ...), ... }
+end
+
+local function unpackValues(values)
+    if not values or values.n == 0 then return end
+    return table.unpack(values, 1, values.n)
+end
+
 local function findIndexById(id)
     for i, tab in ipairs(tabs) do
         if tab.id == id then
@@ -33,6 +42,22 @@ local function findTabById(id)
     return i and tabs[i]
 end
 
+local function createTabEnv(path, selfId)
+    local env = setmetatable({
+        currentTabId = selfId,
+        wm = wm
+    }, { __index = _ENV })
+
+    local baseShell = env.shell or shell
+    if baseShell then
+        env.shell = setmetatable({
+            getRunningProgram = function() return path end
+        }, { __index = baseShell })
+    end
+
+    return env
+end
+
 local function resumeTab(tab, evData)
     if tab.dead then return end
     if coroutine.status(tab.co) == "dead" then
@@ -40,13 +65,13 @@ local function resumeTab(tab, evData)
         return
     end
 
-    local eventName = evData[1]
+    local eventName = evData and evData[1]
     if tab.filter and eventName and eventName ~= tab.filter and eventName ~= "terminate" then
         return
     end
 
     local old = term.redirect(tab.win)
-    local results = { coroutine.resume(tab.co, table.unpack(evData)) }
+    local results = pack(coroutine.resume(tab.co, unpackValues(evData)))
     term.redirect(old)
 
     local ok = results[1]
@@ -61,16 +86,16 @@ local function resumeTab(tab, evData)
     end
 end
 
-local function wrapProgram(program, selfId)
+local function wrapProgram(program, selfId, args)
     return coroutine.create(function()
         if type(program) == "string" then
-            _G.currentTabId = selfId
-            local ok, err = pcall(dofile, program)
+            local env = createTabEnv(program, selfId)
+            local ok, err = pcall(os.run, env, program, unpackValues(args))
             if not ok then
                 printError(tostring(err))
             end
         elseif type(program) == "function" then
-            local ok, err = pcall(program, selfId)
+            local ok, err = pcall(program, selfId, unpackValues(args))
             if not ok then
                 printError(tostring(err))
             end
@@ -82,7 +107,8 @@ local function wrapProgram(program, selfId)
     end)
 end
 
-function wm.createTab(name, program)
+function wm.createTab(name, program, ...)
+    local args = pack(...)
     local win = window.create(nativeTerm, 1, 2, termW, termH - 1, false)
 
     local id = nextId
@@ -91,7 +117,7 @@ function wm.createTab(name, program)
     local tab = {
         id = id,
         name = name,
-        co = wrapProgram(program, id),
+        co = wrapProgram(program, id, args),
         win = win,
         filter = nil,
         dead = false,
@@ -99,7 +125,7 @@ function wm.createTab(name, program)
 
     table.insert(tabs, tab)
 
-    resumeTab(tab, {})
+    resumeTab(tab, { n = 0 })
 
     if not focusedId then
         wm.focusTab(id)
@@ -197,8 +223,8 @@ end
 local function translateForTab(evData)
     local name = evData[1]
     if name == "mouse_click" or name == "mouse_up" or name == "mouse_drag" or name == "mouse_scroll" then
-        local copy = {}
-        for i, v in ipairs(evData) do copy[i] = v end
+        local copy = { n = evData.n }
+        for i = 1, evData.n do copy[i] = evData[i] end
         copy[4] = copy[4] - 1  -- y: компенсація рядка панелі вкладок
         return copy
     end
@@ -225,11 +251,21 @@ function wm.run()
     drawTabBar()
 
     while true do
-        local evData = { os.pullEventRaw() }
+        local evData = pack(os.pullEventRaw())
         local eventName = evData[1]
 
+        if eventName == "term_resize" then
+            termW, termH = nativeTerm.getSize()
+            for _, tab in ipairs(tabs) do
+                tab.win.reposition(1, 2, termW, termH - 1)
+                resumeTab(tab, evData)
+            end
+            drawTabBar()
+            goto continueLoop
+        end
+
         if eventName == "mouse_click" then
-            local button, x, y = evData[2], evData[3], evData[4]
+            local x, y = evData[3], evData[4]
             if y == 1 then
                 handleTabBarClick(x)
                 goto continueLoop

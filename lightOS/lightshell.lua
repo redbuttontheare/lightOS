@@ -1,21 +1,12 @@
 -- Copyright (C) 2026 redbuttontheare@gmail.com
---
--- This program is free software: you can redistribute it and/or modify
--- it under the terms of the GNU General Public License as published by
--- the Free Software Foundation, either version 3 of the License, or
--- (at your option) any later version.
---
--- This program is distributed in the hope that it will be useful,
--- but WITHOUT ANY WARRANTY; without even the implied warranty of
--- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
--- GNU General Public License for more details.
-
+-- GNU GPL v3.0
 local lapi = dofile("/lib/lapi.lua")
 
 local bExit = false
 local sDir = shell and shell.dir() or ""
 local sPath = ".:/lightOS:/bin:/apps:/lib"
 local tAliases = { list = "ls", dir = "ls", cls = "clear" }
+local tProgramStack = {}
 
 local shellApi = {}
 
@@ -43,6 +34,13 @@ end
 
 function shellApi.setAlias(word, program)
     tAliases[word] = program
+end
+
+function shellApi.getRunningProgram()
+    if #tProgramStack > 0 then
+        return tProgramStack[#tProgramStack]
+    end
+    return nil
 end
 
 function shellApi.resolve(path)

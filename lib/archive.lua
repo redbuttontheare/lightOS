@@ -1,3 +1,5 @@
+-- Copyright (C) 2026 redbuttontheare@gmail.com
+-- GNU GPL v3.0
 local archive = {}
 
 local RLE_ESCAPE = string.char(1)
