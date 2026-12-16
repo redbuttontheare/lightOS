@@ -47,10 +47,10 @@ LTC:
    find -- finds file
    wc <file> -- writes count of words in file
    hexdump -- tool to see 16 bit files or hex files
+lightOS Book download lightOS-book.pdf
 ```
 ## Statistic:
 ### |- Total lines: 9523
 ### |- Total files: 70
-
 ### Supports: ComputerCraft, CC: Tweaked, CC: Computer Energetics
 ### Emulator Support: CraftOS-PC Accelerated ! Only !
