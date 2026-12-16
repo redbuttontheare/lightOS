@@ -10,4 +10,11 @@
 -- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
 -- GNU General Public License for more details.
 
+local kernelPackage = dofile("/lightOS/kernel_package.lua")
+local ok, err = kernelPackage.uninstall()
+if not ok then
+    printError("Could not remove the kernel package: " .. tostring(err))
+    return
+end
+
 os.reboot()

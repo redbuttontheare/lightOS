@@ -10,7 +10,7 @@ The parser expects standard configuration text files where settings are written 
 * Leading and trailing spaces around keys and values are automatically stripped.
 
 Example file (`settings.cfg`):
-```text
+```properties
 # Server Configuration
 port=2525
 domain=mycoolsite.cool

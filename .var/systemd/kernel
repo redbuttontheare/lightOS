@@ -1,0 +1,6 @@
+local desktop = _G.gelaxy_w
+if not desktop or not desktop.createWindow then
+    error("Kernel service requires the Gelaxy desktop")
+end
+
+desktop.createWindow("Kernel", "/lightOS/kernel.lua")

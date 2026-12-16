@@ -29,6 +29,12 @@ local function drawBootMenu()
         console.print_error("Low disk space...")
     else
         shell.run("/lightOS/init.lua")
+        --local kernelPackage = dofile("/lightOS/kernel_package.lua")
+        --local ok, err = kernelPackage.install()
+        --if not ok then
+        --    printError("Kernel package setup failed: " .. tostring(err))
+        --    return
+        --end
         shell.run("/bin/usermgr", "login")
     end
 end

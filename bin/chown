@@ -1,0 +1,24 @@
+local args = { ... }
+
+if #args < 2 then
+    print("Usage: chown <user> <path>")
+    return
+end
+
+local newOwner = args[1]
+local targetPath = args[2]
+
+if shell and shell.resolve then
+    targetPath = "/" .. shell.resolve(targetPath)
+    targetPath = targetPath:gsub("//+", "/")
+end
+
+if not fs.chown then
+    printError("VFS is not active (fs.chown missing)")
+    return
+end
+
+local ok, err = pcall(fs.chown, targetPath, newOwner)
+if not ok then
+    printError(tostring(err))
+end

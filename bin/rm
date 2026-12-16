@@ -1,7 +1,20 @@
+-- lightOS/bin/rm.lua
 local args = { ... }
-if not args[1] then return end
 
-local path = shell.resolve(args[1])
-if fs.exists(path) then
-    fs.delete(path)
+if #args == 0 then
+    printError("Usage: rm <file_or_dir> [...]")
+    return
+end
+
+for _, target in ipairs(args) do
+    local path = shell and shell.resolve(target) or target
+
+    if not fs.exists(path) then
+        printError("rm: cannot remove '" .. target .. "': No such file or directory")
+    else
+        local ok, err = pcall(fs.delete, path)
+        if not ok then
+            printError("rm: cannot remove '" .. target .. "': " .. tostring(err))
+        end
+    end
 end

@@ -1,5 +1,12 @@
 local args = { ... }
-if not args[1] then return end
+if not args[1] then
+    while true do
+        local line = read()
+        if line == nil then break end
+        print(line)
+    end
+    return
+end
 
 local path = shell.resolve(args[1])
 if fs.exists(path) and not fs.isDir(path) then

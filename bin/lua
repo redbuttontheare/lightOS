@@ -1,0 +1,38 @@
+local args = { ... }
+local filePath = args[1]
+
+if not filePath then
+    printErrorerror("Usage: lua <file> [args...]", 0)
+end
+
+local path = shell and shell.resolve and shell.resolve(filePath) or filePath
+if not fs.exists(path) or fs.isDir(path) then
+    printError("Lua file not found: " .. path, 0)
+end
+
+local file = fs.open(path, "r")
+if not file then
+    printError("Could not open Lua file: " .. path, 0)
+end
+
+local source = file.readAll()
+file.close()
+
+if source:sub(1, 2) == "#!" then
+    local newline = source:find("\n", 1, true)
+    source = newline and source:sub(newline + 1) or ""
+end
+
+local scriptEnv = setmetatable({}, { __index = _ENV })
+if shell then
+    scriptEnv.shell = setmetatable({
+        getRunningProgram = function() return path end
+    }, { __index = shell })
+end
+
+local chunk, err = load(source, "@" .. path, "t", scriptEnv)
+if not chunk then
+    printError(err, 0)
+end
+
+return chunk(table.unpack(args, 2, #args))

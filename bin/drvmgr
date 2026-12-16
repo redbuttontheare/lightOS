@@ -1,0 +1,99 @@
+local manager = _G.drvmgr
+local args = { ... }
+local action = args[1]
+
+local function usage()
+    print("Usage:")
+    print("  drvmgr list")
+    print("  drvmgr start <driver> [node]")
+    print("  drvmgr stop <node>")
+    print("  drvmgr unload <driver>")
+    print("  drvmgr get <node> <property>")
+    print("  drvmgr set <node> <property> <value>")
+    print("  drvmgr call <node> <method> [args...]")
+end
+
+if not manager then
+    printError("Driver manager is not running. Restart lightOS to initialize it.")
+    return
+end
+
+local function report(ok, result)
+    if not ok then
+        printError(tostring(result))
+        return false
+    end
+    return true
+end
+
+if action == "list" then
+    print("Drivers:")
+    for _, driver in ipairs(manager.listDrivers()) do
+        print(string.format("  %-16s %s", driver.name, driver.type))
+    end
+
+    print("Nodes:")
+    for _, node in ipairs(manager.listNodes()) do
+        print(string.format(
+            "  %-16s %-16s %s",
+            node.name,
+            node.type,
+            node.driver
+        ))
+    end
+
+elseif action == "start" then
+    local name = args[2]
+    if not name then return usage() end
+
+    local loaded = false
+    for _, driver in ipairs(manager.listDrivers()) do
+        if driver.name == name then loaded = true break end
+    end
+    if not loaded then
+        local ok, result = manager.loadDriver(name)
+        if not report(ok, result) then return end
+    end
+
+    local ok, result = manager.attach(name, args[3] or name)
+    if report(ok, result) then
+        print("Started driver '" .. name .. "' on node '" .. result.name .. "'.")
+    end
+
+elseif action == "stop" then
+    local name = args[2]
+    if not name then return usage() end
+    if report(manager.detach(name)) then
+        print("Detached node '" .. name .. "'.")
+    end
+
+elseif action == "unload" then
+    local name = args[2]
+    if not name then return usage() end
+    if report(manager.unloadDriver(name)) then
+        print("Unloaded driver '" .. name .. "'.")
+    end
+
+elseif action == "get" then
+    local node, property = args[2], args[3]
+    if not node or not property then return usage() end
+    local ok, value = manager.getProperty(node, property)
+    if report(ok, value) then print(tostring(value)) end
+
+elseif action == "set" then
+    local node, property = args[2], args[3]
+    if not node or not property or args[4] == nil then return usage() end
+    local value = table.concat(args, " ", 4)
+    if report(manager.setProperty(node, property, value)) then
+        print("Updated property '" .. property .. "'.")
+    end
+
+elseif action == "call" then
+    local node, method = args[2], args[3]
+    if not node or not method then return usage() end
+    local ok, result = manager.callMethod(node, method, table.unpack(args, 4))
+    if report(ok, result) and result ~= nil then print(tostring(result)) end
+
+else
+    usage()
+end

@@ -1,0 +1,208 @@
+-- Copyright (C) 2026 lightOS Distribution
+-- GNU GPL v3.0
+local task =  _G.task or dofile("/lib/task.lua")
+local console = dofile("/lib/console.lua")
+local logger = dofile("/lib/logger.lua")
+
+local args = { ... }
+local action = args[1]
+local target = args[2]
+
+local SERVICES_DIR = "/.var/systemd/"
+local LOGS_DIR = "/.var/log"
+
+if not fs.exists(SERVICES_DIR) then fs.makeDir(SERVICES_DIR) end
+if not fs.exists(LOGS_DIR) then fs.makeDir(LOGS_DIR) end
+
+local function resolveServicePath(name)
+    local servicePath = fs.combine(SERVICES_DIR, name)
+    local candidates
+
+    if name:sub(-4) == ".lua" then
+        candidates = { servicePath, servicePath:sub(1, -5) }
+    else
+        candidates = { servicePath .. ".lua", servicePath }
+    end
+
+    for _, path in ipairs(candidates) do
+        if fs.exists(path) and not fs.isDir(path) then
+            return path
+        end
+    end
+
+    if shell and shell.resolveProgram then
+        local programPath = shell.resolveProgram(name)
+        if programPath and fs.exists(programPath) and not fs.isDir(programPath) then
+            return programPath
+        end
+    end
+end
+
+if action == "list" or (action == "status" and not target) then
+    local tasks = task.getTaskList()
+    if #tasks == 0 then
+        console.print_info("No active tasks in scheduler.")
+        return
+    end
+
+    print(string.format("%-6s %-18s %-10s %-10s", "PID", "NAME", "TYPE", "STATUS"))
+    print(string.rep("-", 48))
+
+    for _, t in ipairs(tasks) do
+        local info = string.format(
+            "%-6d %-18s %-10s %s",
+            t.pid,
+            t.name,
+            tostring(t.type or "task"),
+            t.status
+        )
+        if t.status == "running" then
+            console.print_green(info)
+        elseif t.status == "paused" or t.status == "queued" then
+            console.print_yellow(info)
+        elseif t.status == "failed" then
+            console.print_red(info)
+            if t.error then
+                console.print_error("  └─ " .. tostring(t.error))
+            end
+        else
+            print(info)
+        end
+    end
+
+elseif action == "start" then
+    if not target then
+        console.print_warn("Usage: systemd start <service_name>")
+        return
+    end
+
+    local existing = task.getTaskByName(target)
+    if existing and (existing.status == "queued"
+        or existing.status == "running" or existing.status == "paused") then
+        console.print_warn("Service '" .. target .. "' is already running.")
+        return
+    end
+
+    local servicePath = resolveServicePath(target)
+    if not servicePath then
+        console.print_error("Service '" .. target .. "' not found.")
+        return
+    end
+
+    local logPath = fs.combine(LOGS_DIR, target .. ".log")
+    logger.create_logfile(logPath)
+    logger.write_title(logPath, "=== Service: " .. target .. " ===")
+
+    local serviceArgs = {}
+    for i = 3, #args do table.insert(serviceArgs, args[i]) end
+
+    task.fork(servicePath, {
+        name = target,
+        type = "background"
+    }, table.unpack(serviceArgs))
+    console.print_ok("Queued service: " .. target)
+
+elseif action == "stop" then
+    if not target then
+        console.print_warn("Usage: systemd stop <service_name>")
+        return
+    end
+
+    local existing = task.getTaskByName(target)
+    if existing and existing.pid == 0 then
+        console.print_error("The kernel (PID 0) cannot be stopped as a service. Use shutdown or reboot.")
+        return
+    end
+
+    if task.killTask(target) then
+        local logPath = fs.combine(LOGS_DIR, target .. ".log")
+        logger.write_ok(logPath, "Service stopped by user.")
+        console.print_ok("Stopped service: " .. target)
+    else
+        console.print_error("Service '" .. target .. "' not found.")
+    end
+
+elseif action == "restart" then
+    if not target then
+        console.print_warn("Usage: systemd restart <service_name>")
+        return
+    end
+
+    local existing = task.getTaskByName(target)
+    local path = existing and existing.path or resolveServicePath(target)
+
+    if existing and existing.pid == 0 then
+        console.print_error("The kernel (PID 0) cannot be restarted as a service. Use reboot.")
+        return
+    end
+
+    if existing and not task.killTask(target) then
+        console.print_error("Could not stop service '" .. target .. "'; it was not restarted.")
+        return
+    end
+
+    if path and fs.exists(path) then
+        local logPath = fs.combine(LOGS_DIR, target .. ".log")
+        logger.write_title(logPath, "=== Restarting: " .. target .. " ===")
+        task.fork(path, {
+            name = target,
+            type = "background"
+        })
+        console.print_ok("Queued service: " .. target)
+
+    else
+        console.print_error("Service file not found: " .. tostring(path))
+    end
+
+elseif action == "pause" then
+    if not target then
+        console.print_warn("Usage: systemd pause <service_name>")
+        return
+    end
+
+    if task.pauseTask(target) then
+        console.print_info("Paused service: " .. target)
+    else
+        console.print_error("Failed to pause service '" .. target .. "'.")
+    end
+
+elseif action == "resume" then
+    if not target then
+        console.print_warn("Usage: systemd resume <service_name>")
+        return
+    end
+
+    if task.resumeTask(target) then
+        console.print_ok("Resumed service: " .. target)
+    else
+        console.print_error("Failed to resume service '" .. target .. "'.")
+    end
+
+elseif action == "logs" then
+    if not target then
+        console.print_warn("Usage: systemd logs <service_name>")
+        return
+    end
+
+    local logPath = fs.combine(LOGS_DIR, target .. ".log")
+    if fs.exists(logPath) then
+        local f = fs.open(logPath, "r")
+        print(f.readAll())
+        f.close()
+    else
+        console.print_info("No logs available for service '" .. target .. "'.")
+    end
+
+else
+    console.print_info("lightOS systemd — Service & Process Manager")
+    print("Usage:")
+    print("  systemd list             - list all active processes")
+    print("  systemd start <name>     - start a background service")
+    print("  systemd stop <name>      - stop a running service")
+    print("  systemd restart <name>   - restart a service")
+    print("  systemd pause <name>     - pause a running service")
+    print("  systemd resume <name>    - resume a paused service")
+    print("  systemd logs <name>      - view service logs")
+end
+
+_G.task = task

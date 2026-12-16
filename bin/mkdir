@@ -1,4 +1,20 @@
+-- lightOS/bin/mkdir.lua
 local args = { ... }
-local fv = args[1]
 
-fs.makeDir(fv)
+if #args == 0 then
+    printError("Usage: mkdir <directory> [directory2 ...]")
+    return
+end
+
+for _, dirName in ipairs(args) do
+    local path = shell and shell.resolve(dirName) or dirName
+
+    if fs.exists(path) then
+        printError("mkdir: cannot create directory '" .. dirName .. "': File exists")
+    else
+        local ok, err = pcall(fs.makeDir, path)
+        if not ok then
+            printError("mkdir: cannot create directory '" .. dirName .. "': " .. tostring(err))
+        end
+    end
+end

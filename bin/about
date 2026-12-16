@@ -1,40 +1,19 @@
 local lapi = dofile("/lib/lapi.lua")
-local Button = dofile("/lib/gelaxy/button.lua")
 local cfg = lapi.loadConfig("/lightOS/config.cfg")
-local version = cfg.ver
-local gver = cfg.gelaxy_ver
 
-local function launchShell()
-    term.setBackgroundColor(colors.black)
-    term.setTextColor(colors.white)
-    term.clear()
-    term.setCursorPos(1, 1)
-    shell.run("/lightOS/lightshell.lua")
-end
+local version = tostring(cfg.ver or "?")
+local gver = tostring(cfg.gelaxy_ver or "?")
+local usermgrVer = tostring(cfg.usermgr_ver or "?")
+local pkgVer = tostring(cfg.pkg_ver or "?")
 
-local bg = paintutils.loadImage("/img/about.nfp")
-local closeButton = Button.new(35, 5, 3, "X", colors.red, colors.white, launchShell)
-paintutils.drawImage(bg, 1, 1)
 term.setBackgroundColor(colors.white)
 term.setTextColor(colors.black)
-term.setCursorPos(15,5)
-print("about lightOS")
-term.setCursorPos(15, 7)
-print("lightOS " .. version)
-term.setCursorPos(15, 8)
-print("Gelaxy " .. gver)
-term.setCursorPos(15, 9)
-print("usermgr " .. cfg.usermgr_ver)
-term.setCursorPos(15, 10)
-print("package manager: " .. cfg.pkg_ver)
+term.clear()
+print("lightOS: " .. version)
+print("Gelaxy: " .. gver)
+print("usermgr: " .. usermgrVer)
+print("pkg: " .. pkgVer)
 
-closeButton:draw()
-
-local running = true
-while running do
-    local event, button, cx, cy = os.pullEvent("mouse_click")
-    
-    if closeButton:handleClick(cx, cy) then
-        running = false
-    end
+while true do
+	os.pullEvent()
 end

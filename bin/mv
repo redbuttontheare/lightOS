@@ -1,39 +1,39 @@
+-- lightOS/bin/mv.lua
 local args = { ... }
 local source = args[1]
 local dest = args[2]
- 
+
 if not source or not dest then
     printError("Usage: mv <source> <destination>")
     return
 end
- 
-local srcPath = shell.resolve(source)
-local destPath = shell.resolve(dest)
- 
+
+local srcPath = shell and shell.resolve(source) or source
+local destPath = shell and shell.resolve(dest) or dest
+
 if not fs.exists(srcPath) then
-    printError("No such file or directory: " .. srcPath)
+    printError("mv: cannot stat '" .. source .. "': No such file or directory")
     return
 end
- 
+
 if fs.exists(destPath) and fs.isDir(destPath) then
     destPath = fs.combine(destPath, fs.getName(srcPath))
 end
- 
+
 if fs.exists(destPath) then
-    printError("Destination already exists: " .. destPath)
-    printError("(mv does not overwrite - remove it first if you want to replace it)")
+    printError("mv: cannot move to '" .. destPath .. "': File already exists")
     return
 end
- 
+
 if fs.isReadOnly(srcPath) then
-    printError("Cannot move a read-only file: " .. srcPath)
+    printError("mv: cannot move '" .. source .. "': Permission denied (read-only)")
     return
 end
- 
+
 local ok, err = pcall(fs.move, srcPath, destPath)
- 
+
 if ok then
     print("Moved: " .. srcPath .. " -> " .. destPath)
 else
-    printError("Move failed: " .. tostring(err))
+    printError("mv: move failed: " .. tostring(err))
 end

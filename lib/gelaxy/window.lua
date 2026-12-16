@@ -60,17 +60,24 @@ end
 
 local function resumeTab(tab, evData)
     if tab.dead then return end
+
+    local old = term.redirect(tab.win)
+    if _G.task and _G.task.stepBackground then
+        _G.task.stepBackground(evData, tab.co)
+    end
+
     if coroutine.status(tab.co) == "dead" then
         tab.dead = true
+        term.redirect(old)
         return
     end
 
     local eventName = evData and evData[1]
     if tab.filter and eventName and eventName ~= tab.filter and eventName ~= "terminate" then
+        term.redirect(old)
         return
     end
 
-    local old = term.redirect(tab.win)
     local results = pack(coroutine.resume(tab.co, unpackValues(evData)))
     term.redirect(old)
 
@@ -199,6 +206,17 @@ function wm.closeTab(id)
     local tab = tabs[index]
     tab.win.setVisible(false)
     tab.dead = true
+
+    if _G.task and _G.task.getTaskList then
+        local tasks = _G.task.getTaskList()
+        for taskIndex = #tasks, 1, -1 do
+            local taskInfo = tasks[taskIndex]
+            if taskInfo.owner == tab.co then
+                _G.task.terminate(taskInfo)
+                _G.task.reap(taskInfo)
+            end
+        end
+    end
 
     table.remove(tabs, index)
 

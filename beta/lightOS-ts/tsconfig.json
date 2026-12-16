@@ -1,12 +1,15 @@
 {
   "compilerOptions": {
     "target": "ESNext",
-    "moduleResolution": "node",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
     "types": ["cc-tweaked-types"],
-    "strict": false
+    "strict": true
   },
   "tstl": {
-    "luaTarget": "JIT",
+    "luaTarget": "5.2",
+    "luaLibImport": "inline",
+    "noImplicitSelf": true,
     "luaBundle": "dist/main.lua",
     "luaBundleEntry": "src/main.ts"
   },

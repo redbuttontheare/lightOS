@@ -1,27 +1,29 @@
-# Gelaxy window meneger dev documentation
+# Gelaxy desktop manager and GUI documentation
 
-### Dynamic Tabs (Since v13.2)
+### Desktop windows
 
-If Gelaxy is already running, programs **must not** use `wm.run()`. Instead, use the global object `_G.gelaxy` to create tabs on the same level.
+Gelaxy starts a desktop manager with independently movable and resizable windows. Drag a window by its title bar, drag the green `#` corner to resize it, click the yellow `[-]` button to minimize, or click the red `[x]` button to close. Minimized windows can be restored from the top bar; click `[+]` to open another shell window. Scroll terminal content with the mouse wheel or Page Up/Page Down.
+
+Programs can open another window through the global manager. Do not start a nested `wm.run()` when Gelaxy is already running.
 
 ```lua
--- How to open a new tab from inside another program (e.g. from lightshell)
-if _G.gelaxy then
-    -- This opens a tab on the same level without nested recursion
-    _G.gelaxy.createTab("taskmgr", "/bin/taskmgr.lua")
+if _G.gelaxy_w then
+    _G.gelaxy_w.createWindow("Task manager", "/bin/taskmgr.lua")
 else
     -- Fallback if running in raw console mode
     shell.run("/bin/taskmgr.lua")
 end
 ```
 
-### Closing Tabs
+The manager also supports `closeWindow(id)`, `minimizeWindow(id)`, `focusWindow(id)`, and `getWindows()`. The returned window ID can be used to focus or close that window. `createTab`, `closeTab`, and `focusTab` remain as compatibility aliases.
 
-Programs can close themselves or other tabs by their exact unique name:
+Each Gelaxy window is tracked as a process with its own PID in `systemd list`. A window created for a foreground `task.fork` shares that task's PID. Closing a window ends its process and child tasks.
+
+### Closing a window
 
 ```lua
-if _G.gelaxy then
-    _G.gelaxy.closeTab("about") -- Closes the "about" tab and switches focus
+if _G.gelaxy_w and currentWindowId then
+    _G.gelaxy_w.closeWindow(currentWindowId)
 end
 ```
 

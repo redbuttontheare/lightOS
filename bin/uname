@@ -1,0 +1,86 @@
+-- /lightOS/bin/uname.lua
+local ok, lapi = pcall(dofile, "/lib/lapi.lua")
+local cfg = (ok and lapi and lapi.loadConfig) and lapi.loadConfig("/lightOS/config.cfg") or {}
+
+local args = { ... }
+
+local info = {
+    s = "lightOS Kernel",
+    n = (os.getComputerLabel and os.getComputerLabel()) or ("cc-" .. os.getComputerID()),
+    r = cfg.kver or "unknown", 
+    v = "lightOS v" .. (cfg.ver or "unknown"),
+    m = _HOST and (_HOST:match("^[^%s]+") or "cc-computer") or "cc-computer",
+    o = "lightOS"
+}
+
+local function printHelp()
+    print("Usage: uname [OPTION]...")
+    print("Print certain system information. With no OPTION, same as -s.")
+    print("")
+    print("  -a, --all                print all information")
+    print("  -s, --kernel-name        print the kernel/OS name")
+    print("  -n, --nodename           print the network node hostname")
+    print("  -r, --kernel-release     print the kernel release")
+    print("  -v, --kernel-version     print the OS version")
+    print("  -m, --machine            print the machine hardware name")
+    print("  -o, --operating-system   print the operating system")
+    print("      --help               display this help and exit")
+end
+
+if #args == 0 then
+    print(info.s)
+    return
+end
+
+local selected = {}
+local order = { "s", "n", "r", "v", "m", "o" }
+
+local longFlags = {
+    ["--all"] = "a",
+    ["--kernel-name"] = "s",
+    ["--nodename"] = "n",
+    ["--kernel-release"] = "r",
+    ["--kernel-version"] = "v",
+    ["--machine"] = "m",
+    ["--operating-system"] = "o"
+}
+
+for _, arg in ipairs(args) do
+    if arg == "--help" or arg == "-h" then
+        printHelp()
+        return
+    elseif longFlags[arg] then
+        local flag = longFlags[arg]
+        if flag == "a" then
+            for _, k in ipairs(order) do selected[k] = true end
+        else
+            selected[flag] = true
+        end
+    elseif arg:sub(1, 1) == "-" and #arg > 1 and arg:sub(2, 2) ~= "-" then
+        for i = 2, #arg do
+            local ch = arg:sub(i, i)
+            if ch == "a" then
+                for _, k in ipairs(order) do selected[k] = true end
+            elseif info[ch] then
+                selected[ch] = true
+            else
+                printError("uname: invalid option -- '" .. ch .. "'")
+                print("Try 'uname --help' for more information.")
+                return
+            end
+        end
+    else
+        printError("uname: extra operand '" .. tostring(arg) .. "'")
+        print("Try 'uname --help' for more information.")
+        return
+    end
+end
+
+local output = {}
+for _, key in ipairs(order) do
+    if selected[key] then
+        table.insert(output, info[key])
+    end
+end
+
+print(table.concat(output, " "))

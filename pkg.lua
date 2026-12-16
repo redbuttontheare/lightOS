@@ -14,7 +14,8 @@ local archive = dofile("/lib/archive.lua")
 local lapi = dofile("/lib/lapi.lua")
 
 local repos = {
-    [OFFICIAL_NAME] = "https://raw.githubusercontent.com/redbuttontheare/lightOS/main/packages"
+    [OFFICIAL_NAME] = "https://raw.githubusercontent.com/redbuttontheare/lightOS/main/packages/",
+    ["lightOS-ltc"] = "https://raw.githubusercontent.com/redbuttontheare/lightOS-ltc/main/packages"
 }
 
 local function say(text)
@@ -304,6 +305,7 @@ local function listInstalled()
 end
 
 local function finishInstall(cfg, destRoot, extractDir, repoName)
+    local version = cfg.ver or cfg.vers
     if not isValidName(cfg.name) then
         fs.delete(extractDir)
         printError("Invalid package name in package.cfg: " .. tostring(cfg.name))
@@ -312,7 +314,7 @@ local function finishInstall(cfg, destRoot, extractDir, repoName)
 
     say("Name: " .. tostring(cfg.name))
     say("Author: " .. tostring(cfg.author))
-    say("Version: " .. tostring(cfg.ver))
+    say("Version: " .. tostring(version))
 
     if repoName and repoName ~= OFFICIAL_NAME then
         if quiet then
@@ -334,7 +336,7 @@ local function finishInstall(cfg, destRoot, extractDir, repoName)
     fs.delete(extractDir)
 
     if ok then
-        recordInstalled(cfg.name, cfg.ver, installedPaths)
+        recordInstalled(cfg.name, version, installedPaths)
         say("Done installing '" .. cfg.name .. "'.")
     else
         printError("Done, but some files failed to install.")
@@ -392,6 +394,116 @@ local function installLocal(path)
 
     say("Source: local archive")
     finishInstall(cfg, destRoot, extractDirOrErr, nil)
+end
+
+local function parseVersion(v)
+    local parts = {}
+    for n in tostring(v or ""):gmatch("%d+") do
+        table.insert(parts, tonumber(n))
+    end
+    return parts
+end
+
+-- -1: a < b, 0: equal, 1: a > b
+local function compareVersions(a, b)
+    local pa, pb = parseVersion(a), parseVersion(b)
+
+    -- non-numeric versions ("unknown" etc.): if they differ, assume an update is needed
+    if #pa == 0 or #pb == 0 then
+        return tostring(a) == tostring(b) and 0 or -1
+    end
+
+    for i = 1, math.max(#pa, #pb) do
+        local x, y = pa[i] or 0, pb[i] or 0
+        if x ~= y then
+            return x < y and -1 or 1
+        end
+    end
+    return 0
+end
+
+local function updatePackage(pkgName)
+    if not isValidName(pkgName) then
+        printError("Invalid package name: " .. tostring(pkgName))
+        return
+    end
+
+    local currentVer = readInstalled()[pkgName]
+    if not currentVer then
+        printError("Package '" .. pkgName .. "' is not installed. Use: pkg install " .. pkgName)
+        return
+    end
+
+    say("Checking updates for '" .. pkgName .. "'...")
+
+    local cfg, destRoot, extractDir, repoName = findPackageArchive(pkgName)
+    if not cfg then
+        printError("Package not found in any repository: " .. pkgName)
+        return
+    end
+
+    local newVer = cfg.ver or cfg.vers or "unknown"
+
+    if compareVersions(currentVer, newVer) >= 0 then
+        fs.delete(extractDir)
+        say("'" .. pkgName .. "' is already up to date (" .. tostring(currentVer) .. ").")
+        return
+    end
+
+    say("Found in repo: " .. repoName)
+    say("Update: " .. pkgName .. " " .. tostring(currentVer) .. " -> " .. tostring(newVer))
+
+    if repoName ~= OFFICIAL_NAME then
+        if quiet then
+            printError("WARNING: updating from unverified repository '" .. repoName .. "'")
+        else
+            print("")
+            print("WARNING: this repository is not verified by lightOS.")
+            print("Update packages from it at your own risk.")
+        end
+    end
+
+    if not confirm("Proceed with update? (y/n): ") then
+        fs.delete(extractDir)
+        say("Cancelled.")
+        return
+    end
+
+    local oldPaths = readFileList(pkgName) or {}
+    local ok, newPaths = installFromExtracted(destRoot)
+    fs.delete(extractDir)
+
+    if not ok then
+        -- some files may already be overwritten: keep old + new paths so uninstall
+        -- can clean everything, and keep the old version so a retry is possible
+        local seen, union = {}, {}
+        for _, p in ipairs(oldPaths) do
+            if not seen[p] then seen[p] = true; table.insert(union, p) end
+        end
+        for _, p in ipairs(newPaths) do
+            if not seen[p] then seen[p] = true; table.insert(union, p) end
+        end
+        recordInstalled(pkgName, currentVer, union)
+        printError("Update failed: some files could not be installed.")
+        return
+    end
+
+    -- remove files that no longer exist in the new package version
+    local inNew = {}
+    for _, p in ipairs(newPaths) do inNew[p] = true end
+
+    for _, p in ipairs(oldPaths) do
+        if not inNew[p] and fs.exists(p) then
+            if pcall(fs.delete, p) then
+                say("Removed obsolete file: " .. p)
+            else
+                printError("Failed to remove obsolete file: " .. p)
+            end
+        end
+    end
+
+    recordInstalled(pkgName, newVer, newPaths)
+    say("Done updating '" .. pkgName .. "' to " .. tostring(newVer) .. ".")
 end
 
 local function uninstallPackage(pkgName)
@@ -504,6 +616,7 @@ local function usage()
     print("  pkg install <name> [-y]")
     print("  pkg local <archive.arc> [-y]")
     print("  pkg uninstall <name> [-y]")
+    print("  pkg update <name> [-y]")
     print("  pkg list")
     print("  pkg addrepo <name> <url>")
     print("  pkg repos")
@@ -543,6 +656,13 @@ elseif subcommand == "uninstall" then
         printError("Usage: pkg uninstall <name> [-y]")
     else
         uninstallPackage(positional[2])
+    end
+
+elseif subcommand == "update" then
+    if not positional[2] then
+        printError("Usage: pkg update <package_name> [-y]")
+    else
+        updatePackage(positional[2])
     end
 
 elseif subcommand == "list" then

@@ -1,0 +1,37 @@
+local args = { ... }
+
+if #args < 2 then
+    print("Usage: chmod <mode> <path> [user]")
+    print("Modes: r, w, x, rw, rx, rwx, - (none)")
+    print("If [user] is omitted, sets world permissions.")
+    return
+end
+
+local modeStr = args[1]
+local targetPath = args[2]
+local targetUser = args[3]
+
+if shell and shell.resolve then
+    targetPath = "/" .. shell.resolve(targetPath)
+    targetPath = targetPath:gsub("//+", "/")
+end
+
+if not fs.chmod then
+    printError("VFS is not active (fs.chmod missing)")
+    return
+end
+
+local mode = {
+    read = modeStr:find("r") ~= nil,
+    write = modeStr:find("w") ~= nil,
+    execute = modeStr:find("x") ~= nil
+}
+
+if modeStr == "-" or modeStr == "none" then
+    mode = { read = false, write = false, execute = false }
+end
+
+local ok, err = pcall(fs.chmod, targetPath, targetUser, mode)
+if not ok then
+    printError(tostring(err))
+end

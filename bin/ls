@@ -2,11 +2,13 @@
 local args = { ... }
 
 local showHidden = false
+local longFormat = false
 local dirArg = nil
 
 for _, arg in ipairs(args) do
-    if arg == "-a" then
-        showHidden = true
+    if arg:sub(1, 1) == "-" and #arg > 1 then
+        if arg:find("a") then showHidden = true end
+        if arg:find("l") then longFormat = true end
     else
         dirArg = arg
     end
@@ -27,20 +29,57 @@ end
 local list = fs.list(dir)
 table.sort(list)
 
+local function formatPerms(permTbl)
+    if not permTbl then return "---" end
+    return (permTbl.read and "r" or "-")
+        .. (permTbl.write and "w" or "-")
+        .. (permTbl.execute and "x" or "-")
+end
+
 for _, name in ipairs(list) do
     if showHidden or string.sub(name, 1, 1) ~= "." then
         local fullPath = fs.combine(dir, name)
-        
-        if fs.isDir(fullPath) then
-            term.setTextColor(colors.white)
-            write(name .. "/")
+        local isDir = fs.isDir(fullPath)
+
+        if longFormat then
+            local st = (fs.stat and fs.stat(fullPath)) or (fs.attributes and fs.attributes(fullPath)) or {}
+            local owner = st.owner or "root"
+            
+            local ownerPerms = (st.permissions and st.permissions[owner]) or st.worldPermissions
+            local worldPerms = st.worldPermissions
+
+            local typeChar = isDir and "d" or (st.type == "link" and "l" or "-")
+            local modeStr = typeChar .. formatPerms(ownerPerms) .. formatPerms(worldPerms)
+            local sizeStr = string.format("%5d", st.size or 0)
+
+            term.setTextColor(colors.lightGray)
+            write(modeStr .. " ")
+            term.setTextColor(colors.yellow)
+            write(string.format("%-8s ", owner:sub(1, 8)))
+            term.setTextColor(colors.gray)
+            write(sizeStr .. " ")
+
+            if isDir then
+                term.setTextColor(colors.white)
+                print(name .. "/")
+            else
+                term.setTextColor(colors.blue)
+                print(name)
+            end
         else
-            term.setTextColor(colors.blue)
-            write(name)
+            if isDir then
+                term.setTextColor(colors.white)
+                write(name .. "/")
+            else
+                term.setTextColor(colors.blue)
+                write(name)
+            end
+            write(" ")
         end
-        write(" ")
     end
 end
 
 term.setTextColor(colors.white)
-print()
+if not longFormat then
+    print()
+end

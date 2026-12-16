@@ -1,0 +1,195 @@
+local CONFIG_NAME = ".partition.cfg"
+local lapi = dofile("/lib/lapi.lua")
+
+local function printUsage()
+    print("Usage:")
+    print("  partition list")
+    print("  partition create <drive> <name>")
+    print("  partition info <drive>")
+    print("  partition rename <drive> <name>")
+    print("")
+    print("Each inserted disk is managed as one logical partition.")
+end
+
+local function isDrive(side)
+    local ok, kind = pcall(peripheral.getType, side)
+    if not ok then return false end
+    if kind == "drive" then return true end
+    if type(kind) == "table" then
+        for _, name in ipairs(kind) do
+            if name == "drive" then return true end
+        end
+    end
+    return false
+end
+
+local function getDrives()
+    if not peripheral or not peripheral.getNames or not peripheral.getType then
+        return nil, "Peripheral API is unavailable."
+    end
+    if not disk or not disk.getMountPath then
+        return nil, "Disk API is unavailable."
+    end
+
+    local drives = {}
+    for _, side in ipairs(peripheral.getNames()) do
+        if isDrive(side) then
+            local ok, mountPath = pcall(disk.getMountPath, side)
+            local drive = { side = side, mount = ok and mountPath or nil }
+
+            if drive.mount and fs.exists(drive.mount) and fs.isDir(drive.mount) then
+                drive.configPath = fs.combine(drive.mount, CONFIG_NAME)
+                if fs.exists(drive.configPath) and not fs.isDir(drive.configPath) then
+                    drive.config = lapi.loadConfig(drive.configPath)
+                end
+            end
+
+            drives[#drives + 1] = drive
+        end
+    end
+    return drives
+end
+
+local function findDrive(drives, value)
+    for _, drive in ipairs(drives) do
+        if drive.side == value or drive.mount == value then
+            return drive
+        end
+    end
+end
+
+local function validateName(name)
+    return type(name) == "string"
+        and #name >= 1
+        and #name <= 32
+        and name:match("^[%w_.%-]+$") ~= nil
+end
+
+local function safeValue(value)
+    return tostring(value or "unknown"):gsub("[\r\n=]", "_")
+end
+
+local function writeConfig(drive, partitionName, config)
+    local file, err = fs.open(drive.configPath, "w")
+    if not file then return false, err or ("Could not write " .. drive.configPath) end
+
+    file.writeLine("partition_name=" .. partitionName)
+    file.writeLine("type=removable")
+    file.writeLine("drive=" .. safeValue(drive.side))
+    file.writeLine("mount=" .. safeValue(drive.mount))
+    file.writeLine("disk_id=" .. safeValue(config.disk_id))
+    file.writeLine("created_at=" .. safeValue(config.created_at))
+    file.close()
+    return true
+end
+
+local args = { ... }
+local action = args[1]
+
+if not action then
+    printUsage()
+    return
+end
+
+local drives, scanError = getDrives()
+if not drives then
+    printError(scanError)
+    return
+end
+
+if action == "list" then
+    if #drives == 0 then
+        print("No disk drives found.")
+        return
+    end
+
+    for _, drive in ipairs(drives) do
+        if not drive.mount then
+            print(drive.side .. ": no disk inserted")
+        elseif drive.config then
+            print(string.format(
+                "%s (%s): %s",
+                drive.side,
+                drive.mount,
+                drive.config.partition_name or "unnamed"
+            ))
+        else
+            print(drive.side .. " (" .. drive.mount .. "): not initialized")
+        end
+    end
+
+elseif action == "create" or action == "rename" then
+    local driveName, partitionName = args[2], args[3]
+    if not driveName or not validateName(partitionName) then
+        printError("Usage: partition " .. action .. " <drive> <name>")
+        return
+    end
+
+    local drive = findDrive(drives, driveName)
+    if not drive then
+        printError("Drive not found: " .. driveName)
+        return
+    end
+    if not drive.mount or not drive.configPath then
+        printError("No mounted disk in drive: " .. drive.side)
+        return
+    end
+
+    if action == "create" and fs.exists(drive.configPath) then
+        printError("This disk already has a partition record. Use 'partition rename' to change its name.")
+        return
+    elseif action == "rename" and not drive.config then
+        printError("No partition record found. Create it first with 'partition create'.")
+        return
+    end
+
+    local config = drive.config or {}
+    if not config.created_at then
+        config.created_at = os.epoch and os.epoch("utc") or os.clock()
+    end
+    if not config.disk_id and disk.getID then
+        local ok, id = pcall(disk.getID, drive.side)
+        if ok then config.disk_id = id end
+    end
+
+    local ok, err = writeConfig(drive, partitionName, config)
+    if not ok then
+        printError(err)
+        return
+    end
+
+    print("Partition '" .. partitionName .. "' " .. (action == "create" and "created" or "renamed") .. " on " .. drive.mount .. ".")
+    print("Metadata saved to " .. drive.configPath)
+
+elseif action == "info" then
+    local driveName = args[2]
+    if not driveName then
+        printError("Usage: partition info <drive>")
+        return
+    end
+
+    local drive = findDrive(drives, driveName)
+    if not drive then
+        printError("Drive not found: " .. driveName)
+        return
+    end
+    if not drive.mount then
+        printError("No mounted disk in drive: " .. drive.side)
+        return
+    end
+    if not drive.config then
+        printError("No partition record found on " .. drive.mount .. ".")
+        return
+    end
+
+    print("Partition: " .. tostring(drive.config.partition_name or "unnamed"))
+    print("Type: " .. tostring(drive.config.type or "unknown"))
+    print("Drive: " .. drive.side)
+    print("Mount: " .. drive.mount)
+    print("Disk ID: " .. tostring(drive.config.disk_id or "unknown"))
+    print("Created: " .. tostring(drive.config.created_at or "unknown"))
+    print("Config: " .. drive.configPath)
+
+else
+    printUsage()
+end

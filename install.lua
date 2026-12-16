@@ -18,11 +18,12 @@ local Checkbox = dofile("/tmp/gl/checkbox.lua")
 local Textbox = dofile("/tmp/gl/textbox.lua")
 local Textlistbox = dofile("/tmp/gl/textlistbox.lua")
 
-local lv = 18.0
+local lv = 19.0
 local gv = 3.0
-local kv = 11.5
+local kv = 12.0
 local usrmgr_ver = 1.0
-local pkg_ver = 0.3
+local pkg_ver = 0.4
+local grub_ver = 1.0
 
 term.setPaletteColor(colors.purple, BghexValue)
 local baseblue = colors.purple
@@ -143,25 +144,31 @@ local function install_files()
     fs.makeDir("/lib")
     fs.makeDir("/img")
     fs.makeDir("/apps")
+    fs.makeDir("/etc/kernel")
     fs.makeDir("/.var")
     fs.makeDir("/.var/pkgdb")
-    downloadWithLog("pkg.lua", "/lightOS/pkg.lua")
+    fs.makeDir("/.var/log")
+    logBox:addLine("System Files:")
+    downloadWithLog("pkg.lua", "/bin/pkg")
     downloadWithLog("bm.lua", "/bm.lua")
     downloadWithLog("startup.lua", "/startup.lua")
     downloadWithLog("bootmgr.lua", "/bootmgr.lua")
     downloadWithLog("autoexec.lua", "/lightOS/autoexec.lua")
     downloadWithLog("autoexec_runner.lua", "/lightOS/autoexec_runner.lua")
-    downloadWithLog("lightOS/bs.lua", "/lightOS/bs.lua")
     downloadWithLog("lightOS/bs.nfp", "/lightOS/bs.nfp")
     downloadWithLog("lightOS/init.lua", "/lightOS/init.lua")
     downloadWithLog("lightOS/lightshell.lua", "/lightOS/lightshell.lua")
     downloadWithLog("lightOS/rcm.lua", "/lightOS/rcm.lua")
     downloadWithLog("other/license.txt", "/license.txt")
     downloadWithLog("lightOS/kernel.lua", "/lightOS/kernel.lua")
+    downloadWithLog("lightOS/kernel_package.lua", "/lightOS/kernel_package.lua")
     downloadWithLog("lightOS/err_hand.lua", "/lightOS/err_hand.lua")
+    downloadWithLog("lightOS/run.lua", "/lightOS/run.lua")
+    downloadWithLog("lightOS/sngusr.lua", "/lightOS/sngusr.lua")
 
     -- commands
 
+    logBox:addLine("Bin Files:")
     downloadWithLog("bin/cd", "/bin/cd")
     downloadWithLog("bin/clear", "/bin/clear")
     downloadWithLog("bin/ls", "/bin/ls")
@@ -179,27 +186,43 @@ local function install_files()
     downloadWithLog("bin/cp", "/bin/cp")
     downloadWithLog("bin/pkg-get", "/bin/pkg-get")
     downloadWithLog("bin/cat", "/bin/cat")
+    downloadWithLog("bin/lua", "/bin/lua")
     downloadWithLog("bin/rm", "/bin/rm")
     downloadWithLog("bin/mkdir", "/bin/mkdir")
     downloadWithLog("bin/cfgedit", "/bin/cfgedit")
-
-
+    downloadWithLog("bin/whoami", "/bin/whoami")
+    downloadWithLog("bin/snowfall", "/bin/snowfall")
+    downloadWithLog("bin/systemd", "/bin/systemd")
+    downloadWithLog("bin/partition", "/bin/partition")
+    downloadWithLog("bin/drvmgr", "/bin/drvmgr")
+    downloadWithLog("bin/uname", "/bin/uname")
 
     -- libraries
 
+    logBox:addLine("Standart Libraries:")
     downloadWithLog("lib/lapi.lua", "/lib/lapi.lua")
     downloadWithLog("lib/console.lua", "/lib/console.lua")
     downloadWithLog("lib/logger.lua", "/lib/logger.lua")
     downloadWithLog("lightOS/system.lua", "/lightOS/system.lua")
     downloadWithLog("lib/archive.lua", "/lib/archive.lua")
     downloadWithLog("lib/task.lua", "/lib/task.lua")
+    downloadWithLog("lib/drvmgr.lua", "/lib/drvmgr.lua")
     downloadWithLog("lib/ldns.lua", "/lib/ldns.lua")
+
+    -- drivers
+
+    logBox:addLine("Drivers:")
+    fs.makeDir("/lib/drivers")
+    downloadWithLog("lib/drivers/computer.lua", "/lib/drivers/computer.lua")
+    downloadWithLog("lib/drivers/hello.lua", "/lib/drivers/hello.lua")
 
     -- gelaxy window meneger libs
 
+    logBox:addLine("Gelaxy Files:")
     fs.makeDir("lib/gelaxy")
     downloadWithLog("lib/gelaxy/button.lua", "/lib/gelaxy/button.lua")
     downloadWithLog("lib/gelaxy/window.lua", "/lib/gelaxy/window.lua")
+    downloadWithLog("lib/gelaxy/desktop.lua", "/lib/gelaxy/desktop.lua")
     downloadWithLog("lib/gelaxy/checkbox.lua", "/lib/gelaxy/checkbox.lua")
     downloadWithLog("lib/gelaxy/textbox.lua", "/lib/gelaxy/textbox.lua")
     downloadWithLog("lib/gelaxy/listbox.lua", "/lib/gelaxy/listbox.lua")
@@ -214,14 +237,26 @@ local function install_files()
 
     -- images
 
+    logBox:addLine("Images:")
     downloadWithLog("img/about.nfp", "/img/about.nfp")
     downloadWithLog("img/msg.nfp", "/img/msg.nfp")
     downloadWithLog("img/err.nfp", "/img/err.nfp")
 
     -- Applications
-
+    logBox:addLine("Applications:")
     fs.makeDir("apps/lightWeb")
     downloadWithLog("apps/lightWeb/lweb.lua", "/apps/lightWeb/lweb.lua")
+
+    -- systemd daemons
+    
+    logBox:addLine("System Daemons:")
+    downloadWithLog(".var/systemd/terminal", "/.var/systemd/terminal")
+    
+    -- packages
+    logBox:addLine("Downloading Packages.")
+    logBox:addLine("Please Wait...")
+    shell.run("/bin/pkg", "install", "ltc", "-y") -- lightOS Tools Collection
+    shell.run("/bin/pkg", "install", "ldk", "-y") -- lightOS Developement Kit
 
     term.setBackgroundColor(baseblue)
     cls()
@@ -290,6 +325,7 @@ local function install_files()
     pcfg.writeLine("pkg_ver=" .. pkg_ver)
     pcfg.writeLine("error_handler=/lightOS/err_hand.lua")
     pcfg.writeLine("shell=/lightOS/lightshell.lua")
+    pcfg.writeLine("grub_ver=" .. grub_ver)
     pcfg.close()
 
     fs.makeDir("/home")
@@ -326,7 +362,7 @@ local function install_files()
     console.print_info("lightOS package manager version: " .. pkg_ver)
     print(" ")
 
-    print("Press enter to reboot")
+    print("Press enter to reboot.")
     read()
     os.reboot()
 end

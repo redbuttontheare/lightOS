@@ -279,7 +279,13 @@ local function login()
 
     _G.currentUser = selectedUser
     shell.setDir("/home/" .. selectedUser)
-    shell.run("/lightOS/kernel.lua")
+    local task = _G.task or dofile("/lib/task.lua")
+    _G.task = task
+
+    local ok, err = task.runKernel("/lightOS/kernel.lua")
+    if not ok then
+        printError("Kernel task failed: " .. tostring(err))
+    end
 end
 
 local function create_user(username)
