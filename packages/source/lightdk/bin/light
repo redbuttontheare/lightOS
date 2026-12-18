@@ -1,6 +1,6 @@
 local args = {...}
 if #args < 1 then
-    print("Usage: light <input.ll> [output.lua]")
+    print("Usage: light <input.lc> [output]")
     return
 end
 
@@ -26,267 +26,301 @@ local function readFile(path)
     return content
 end
 
+local SYS_INC_DIR = "/.var/light/include/"
+local defines = {}
 local embeddedAssets = {}
+local includedFiles = {}
 local hasCompileError = false
-local SYSTEM_LIB_DIR = "/.var/light/lib"
 
--- Helper to clean typed arguments: "(string name, int age)" -> "name, age"
-local function parseArgs(rawArgs)
-    local cleanArgs = {}
-    for arg in rawArgs:gmatch("[^,]+") do
-        local argName = arg:match("([%w_]+)%s*$")
-        if argName then table.insert(cleanArgs, argName) end
-    end
-    return table.concat(cleanArgs, ", ")
-end
+-- Character-by-character lexer to protect string literals
+local function protectStrings(str)
+    local strings = {}
+    local out = {}
+    local i = 1
+    local len = #str
 
--- Helper to transform expressions & statements
-local function transformStatement(stmt, inClass, baseClass)
-    stmt = stmt:gsub(";%s*$", "")
-    stmt = stmt:gsub("//.*$", "")
-
-    -- Console shortcuts
-    stmt = stmt:gsub("Console%.WriteLine", "print")
-    stmt = stmt:gsub("Console%.Write", "write")
-
-    -- Replace 'this.' and 'this' inside class methods/constructors
-    if inClass then
-        stmt = stmt:gsub("%f[%w_]this%.", "self.")
-        stmt = stmt:gsub("%f[%w_]this%f[^%w_]", "self")
-
-        -- Handle base.Method(args) -> BaseClass.Method(self, args)
-        if baseClass then
-            stmt = stmt:gsub("%f[%w_]base%.([%w_]+)%s*%(%s*%)", baseClass .. ".%1(self)")
-            stmt = stmt:gsub("%f[%w_]base%.([%w_]+)%s*%(", baseClass .. ".%1(self, ")
+    while i <= len do
+        local c = str:sub(i, i)
+        if c == '"' or c == "'" then
+            local quote = c
+            local j = i + 1
+            while j <= len do
+                local cj = str:sub(j, j)
+                if cj == "\\" then
+                    j = j + 2
+                elseif cj == quote then
+                    break
+                else
+                    j = j + 1
+                end
+            end
+            local lit = str:sub(i, j)
+            table.insert(strings, lit)
+            table.insert(out, "\1STR" .. #strings .. "\2")
+            i = j + 1
+        else
+            table.insert(out, c)
+            i = i + 1
         end
     end
 
-    -- Transform 'new ClassName(args)' or 'new mod.ClassName(args)' -> 'ClassName.new(args)'
-    stmt = stmt:gsub("new%s+([%w_%.]+)%s*%(", "%1.new(")
-
-    -- String concatenation (+) -> (..) when quotes are present
-    if stmt:find('"') or stmt:find("'") then
-        stmt = stmt:gsub("%s*%+%s*", " .. ")
-    end
-
-    -- Typed local variables: string x = "a" -> local x = "a"
-    local dtype, rest = stmt:match("^([%w_%.]+)%s+([%w_]+%s*=.*)$")
-    if dtype and dtype ~= "return" and dtype ~= "else" and not dtype:find("%.") then
-        stmt = "local " .. rest
-    elseif dtype and dtype:find("%.") and rest then
-        stmt = "local " .. rest
-    end
-
-    -- null -> nil
-    stmt = stmt:gsub("%f[%w_]null%f[^%w_]", "nil")
-
-    return stmt
+    return table.concat(out), strings
 end
 
--- Forward declaration for mutual recursion between embedAsset and transpile
-local transpile
+local function restoreStrings(str, strings)
+    return (str:gsub("\1STR(%d+)\2", function(idx)
+        return strings[tonumber(idx)] or ""
+    end))
+end
 
-local function embedAsset(assetPath, lineNum)
-    local assetKey = fs.getName(assetPath)
-    if embeddedAssets[assetKey] ~= nil then
-        return true
+-- Clean typed parameter list: "(int argc, char* argv[])" -> "argc, argv"
+local function parseParams(rawParams)
+    local trimmed = rawParams:match("^%s*(.-)%s*$")
+    if trimmed == "" or trimmed == "void" then
+        return ""
+    end
+    local clean = {}
+    for param in trimmed:gmatch("[^,]+") do
+        -- Strip array brackets [] and pointers *
+        local p = param:gsub("%[.-%]", ""):gsub("%*", " "):match("^%s*(.-)%s*$")
+        local name = p:match("([%w_]+)%s*$")
+        if name then
+            table.insert(clean, name)
+        end
+    end
+    return table.concat(clean, ", ")
+end
+
+-- Apply #define macros and C -> Lua expression rules
+local function transformStatement(stmt)
+    local safe, strings = protectStrings(stmt)
+
+    safe = safe:gsub("//.*$", "")
+    safe = safe:gsub(";%s*$", "")
+
+    -- Expand #define macros
+    for k, v in pairs(defines) do
+        safe = safe:gsub("%f[%w_]" .. k .. "%f[^%w_]", v)
     end
 
-    local rawContent = readFile(assetPath)
-    if not rawContent then
-        printError(string.format("Build Error (line %d): Failed to read asset '%s'", lineNum, assetPath))
-        hasCompileError = true
-        return false
+    -- Pointer arrow operator (->) -> (.)
+    safe = safe:gsub("%->", ".")
+
+    -- C logical & comparison operators
+    safe = safe:gsub("!=", "__NEQ__")
+    safe = safe:gsub("&&", " and ")
+    safe = safe:gsub("||", " or ")
+    safe = safe:gsub("!", "not ")
+    safe = safe:gsub("__NEQ__", "~=")
+
+    -- NULL -> nil
+    safe = safe:gsub("%f[%w_]NULL%f[^%w_]", "nil")
+
+    -- Compound assignments & increment/decrement
+    local incVar = safe:match("^([%w_%.]+)%+%+$") or safe:match("^%+%+([%w_%.]+)$")
+    if incVar then
+        safe = incVar .. " = " .. incVar .. " + 1"
+    end
+    local decVar = safe:match("^([%w_%.]+)%-%-$") or safe:match("^%-%-([%w_%.]+)$")
+    if decVar then
+        safe = decVar .. " = " .. decVar .. " - 1"
     end
 
-    if assetPath:match("%.ll$") or assetPath:match("%.cs$") then
-        local compiledModule = transpile(rawContent, true, fs.getDir(assetPath))
-        if hasCompileError then return false end
-        embeddedAssets[assetKey] = {
-            type = "code",
-            data = compiledModule
-        }
+    local lhs, op, rhs = safe:match("^([%w_%.%[%]\"']+)%s*([%+%-*/])=%s*(.+)$")
+    if lhs and op and rhs then
+        safe = string.format("%s = %s %s (%s)", lhs, lhs, op, rhs)
+    end
+
+    -- Struct variable declaration: struct Point p = ... -> local p = ...
+    local structVarRest = safe:match("^struct%s+[%w_]+%s*%*?%s*([%w_]+%s*=.*)$")
+    if structVarRest then
+        safe = "local " .. structVarRest
     else
-        embeddedAssets[assetKey] = {
-            type = "raw",
-            data = rawContent
+        -- Standard C variable declarations: int x = 5, char* s = "hi", const float pi = 3.14
+        local stripped = safe:gsub("^const%s+", "")
+        local dtype, rest = stripped:match("^([%w_]+)%s*%*?%s*([%w_]+%s*,.-=.*)$")
+        if not dtype then
+            dtype, rest = stripped:match("^([%w_]+)%s*%*?%s*([%w_]+%s*=.*)$")
+        end
+
+        local nonTypes = {
+            ["return"] = true, ["else"] = true, ["elseif"] = true,
+            ["local"] = true, ["if"] = true, ["while"] = true,
+            ["for"] = true, ["end"] = true, ["function"] = true,
+            ["not"] = true, ["and"] = true, ["or"] = true, ["struct"] = true
         }
+
+        if dtype and not nonTypes[dtype] and rest then
+            -- Strip array brackets on variable name if present: char buf[] = ... -> local buf = ...
+            rest = rest:gsub("^([%w_]+)%[.-%]%s*=", "%1 =")
+            safe = "local " .. rest
+        end
     end
-    return true
+
+    -- Uninitialized local declaration: int x; -> local x = nil
+    local uninitType, uninitName = safe:gsub("^const%s+", ""):match("^([%w_]+)%s*%*?%s*([%w_]+)$")
+    local nonTypes2 = {
+        ["return"] = true, ["else"] = true, ["local"] = true,
+        ["break"] = true, ["end"] = true, ["struct"] = true
+    }
+    if uninitType and not nonTypes2[uninitType] and uninitName then
+        safe = "local " .. uninitName .. " = nil"
+    end
+
+    return restoreStrings(safe, strings)
 end
 
--- Transpile C#-like syntax to Lua
-transpile = function(source, isModule, baseDir)
+local function resolveHeader(headerName, isSystem, baseDir)
+    if not isSystem then
+        local localPath = headerName:sub(1, 1) == "/" and headerName or fs.combine(baseDir, headerName)
+        if fs.exists(localPath) and not fs.isDir(localPath) then
+            return localPath
+        end
+    end
+    local sysPath = fs.combine(SYS_INC_DIR, headerName)
+    if fs.exists(sysPath) and not fs.isDir(sysPath) then
+        return sysPath
+    end
+    return nil
+end
+
+-- Transpile LightC source into Lua
+local function transpile(source, baseDir)
+    -- Strip block comments /* ... */
+    source = source:gsub("/%*.-%*/", "")
+
     local lines = {}
     for line in (source .. "\n"):gmatch("(.-)\r?\n") do
         table.insert(lines, line)
     end
 
     local out = {}
-    local exports = {}
-    local blockStack = {} -- tracks "namespace", "class", "func", "control"
-    local currentClass = nil
-    local currentBaseClass = nil
-    local classFields = {}
+    local blockStack = {}
+    local currentStruct = nil
+    local structFields = {}
+    local hasMain = false
 
     for lineNum, line in ipairs(lines) do
         if hasCompileError then return nil end
         local trimmed = line:match("^%s*(.-)%s*$")
 
-        -- 1. Handle $onBuild "file.ext";
-        local buildFile = trimmed:match('^%$onBuild%s+"([^"]+)"%s*;?$')
-        if buildFile then
-            local fullAssetPath = buildFile:sub(1, 1) == "/" and buildFile or fs.combine(baseDir, buildFile)
-            if not embedAsset(fullAssetPath, lineNum) then
+        -- 1. #include "file.lh" or #include <file.lh>
+        local incQuote = trimmed:match('^#include%s+"([^"]+)"')
+        local incAngle = trimmed:match('^#include%s+<([^>]+)>')
+        if incQuote or incAngle then
+            local target = incQuote or incAngle
+            local isSys = (incAngle ~= nil)
+            local resolved = resolveHeader(target, isSys, baseDir)
+            if not resolved then
+                printError(string.format("Preprocessor Error (line %d): Cannot open include file '%s'", lineNum, target))
+                hasCompileError = true
                 return nil
             end
-
-        -- 2. Handle using "file.ext" as alias; or using "file.ext";
-        -- If not already embedded via $onBuild, searches in /.var/light/lib/
-        elseif trimmed:match('^using%s+"') then
-            local target, alias = trimmed:match('^using%s+"([^"]+)"%s+as%s+([%w_]+)%s*;?$')
-            if not target then
-                target = trimmed:match('^using%s+"([^"]+)"%s*;?$')
-                alias = target and fs.getName(target):gsub("%.[^%.]+$", "")
-            end
-            if target and alias then
-                local assetKey = fs.getName(target)
-                if not embeddedAssets[assetKey] then
-                    local sysCandidates = {
-                        fs.combine(SYSTEM_LIB_DIR, target),
-                        fs.combine(SYSTEM_LIB_DIR, target .. ".ll"),
-                        fs.combine(SYSTEM_LIB_DIR, target .. ".lua")
-                    }
-                    local foundSysPath = nil
-                    for _, candidate in ipairs(sysCandidates) do
-                        if fs.exists(candidate) and not fs.isDir(candidate) then
-                            foundSysPath = candidate
-                            break
-                        end
-                    end
-
-                    if foundSysPath then
-                        assetKey = fs.getName(foundSysPath)
-                        if not embedAsset(foundSysPath, lineNum) then
-                            return nil
-                        end
-                    else
-                        printError(string.format("Build Error (line %d): Asset '%s' was not embedded with $onBuild and was not found in %s", lineNum, target, SYSTEM_LIB_DIR))
-                        hasCompileError = true
-                        return nil
-                    end
+            if not includedFiles[resolved] then
+                includedFiles[resolved] = true
+                local incSrc = readFile(resolved)
+                if not incSrc then
+                    printError(string.format("Preprocessor Error (line %d): Failed to read '%s'", lineNum, resolved))
+                    hasCompileError = true
+                    return nil
                 end
-                table.insert(out, string.format('local %s = __requireAsset("%s")', alias, assetKey))
+                local compiledInc = transpile(incSrc, fs.getDir(resolved))
+                if hasCompileError then return nil end
+                table.insert(out, "-- Begin include: " .. target)
+                table.insert(out, compiledInc)
+                table.insert(out, "-- End include: " .. target)
+            end
+
+        -- 2. #define NAME VALUE
+        elseif trimmed:match("^#define%s+") then
+            local macroName, macroVal = trimmed:match("^#define%s+([%w_]+)%s+(.+)$")
+            if macroName and macroVal then
+                defines[macroName] = transformStatement(macroVal)
             else
-                printError(string.format("Syntax Error (line %d): Invalid 'using' directive", lineNum))
+                local flagName = trimmed:match("^#define%s+([%w_]+)$")
+                if flagName then
+                    defines[flagName] = "true"
+                else
+                    printError(string.format("Preprocessor Error (line %d): Malformed #define", lineNum))
+                    hasCompileError = true
+                    return nil
+                end
+            end
+
+        -- 3. #embed "file.ext" as var_name
+        elseif trimmed:match("^#embed%s+") then
+            local assetFile, varName = trimmed:match('^#embed%s+"([^"]+)"%s+as%s+([%w_]+)%s*;?$')
+            if assetFile and varName then
+                local fullAssetPath = assetFile:sub(1, 1) == "/" and assetFile or fs.combine(baseDir, assetFile)
+                local raw = readFile(fullAssetPath)
+                if not raw then
+                    printError(string.format("Embed Error (line %d): Failed to read '%s'", lineNum, fullAssetPath))
+                    hasCompileError = true
+                    return nil
+                end
+                local key = fs.getName(assetFile)
+                embeddedAssets[key] = raw
+                table.insert(out, string.format('local %s = __getEmbedded(%q)', varName, key))
+            else
+                printError(string.format("Syntax Error (line %d): Invalid #embed directive", lineNum))
                 hasCompileError = true
                 return nil
             end
 
-        -- 3. Single-line comments // -> --
+        -- 4. Single-line comments // -> --
         elseif trimmed:match("^//") then
             table.insert(out, (line:gsub("//", "--", 1)))
 
-        -- 4. Namespace wrapper
-        elseif trimmed:match("^namespace%s+[%w_%.]+%s*{") then
-            table.insert(blockStack, "namespace")
+        -- 5. Struct declaration: struct Name {
+        elseif trimmed:match("^struct%s+([%w_]+)%s*{") then
+            currentStruct = trimmed:match("^struct%s+([%w_]+)%s*{")
+            structFields = {}
+            table.insert(blockStack, "struct")
 
-        -- 5. Class declaration with optional inheritance:
-        -- [public/private] class ClassName [: BaseClass] {
-        elseif trimmed:match("^[public%s|private%s|internal%s|static%s]*class%s+([%w_]+)") and trimmed:match("{%s*$") then
-            local className, baseName = trimmed:match("class%s+([%w_]+)%s*:%s*([%w_%.]+)%s*{")
-            if not className then
-                className = trimmed:match("class%s+([%w_]+)%s*{")
-            end
-
-            if not className then
-                printError(string.format("Syntax Error (line %d): Malformed class declaration", lineNum))
-                hasCompileError = true
-                return nil
-            end
-
-            currentClass = className
-            currentBaseClass = baseName
-            classFields = {}
-            table.insert(blockStack, "class")
-
-            if isModule then
-                table.insert(out, string.format("_M.%s = {}", className))
-                table.insert(out, string.format("local %s = _M.%s", className, className))
+        -- 6. Struct fields inside struct { ... }
+        elseif currentStruct and blockStack[#blockStack] == "struct" and trimmed ~= "" and not trimmed:match("^}") then
+            local fName, fVal = trimmed:match("^[%w_%s%*]+%s+([%w_]+)%s*=%s*(.-)%s*;?$")
+            if not fName then
+                fName = trimmed:match("^[%w_%s%*]+%s+([%w_]+)%s*;?$")
+                fVal = "nil"
             else
-                table.insert(out, string.format("local %s = {}", className))
+                fVal = transformStatement(fVal)
+            end
+            if fName then
+                table.insert(structFields, { name = fName, val = fVal })
             end
 
-            if baseName then
-                table.insert(out, string.format("setmetatable(%s, { __index = %s })", className, baseName))
+        -- 7. Struct closing brace };
+        elseif currentStruct and (trimmed == "};" or trimmed == "}") then
+            table.remove(blockStack)
+            table.insert(out, string.format("local function new_%s(init)", currentStruct))
+            table.insert(out, "    init = init or {}")
+            table.insert(out, "    return {")
+            for _, f in ipairs(structFields) do
+                table.insert(out, string.format("        %s = (init.%s ~= nil) and init.%s or (%s),", f.name, f.name, f.name, f.val))
             end
-            table.insert(out, string.format("%s.__index = %s", className, className))
+            table.insert(out, "    }")
+            table.insert(out, "end")
+            currentStruct = nil
+            structFields = {}
 
-        -- 6. Class Constructor with optional ': base(args)' initializer:
-        -- [public/private] ClassName(args) [: base(baseArgs)] {
-        elseif currentClass and trimmed:match("^[public%s|private%s]*" .. currentClass .. "%s*%(") and trimmed:match("{%s*$") then
-            local rawArgs, baseArgs = trimmed:match(currentClass .. "%s*%((.-)%)%s*:%s*base%s*%((.-)%)%s*{")
-            if not rawArgs then
-                rawArgs = trimmed:match(currentClass .. "%s*%((.-)%)%s*{")
-            end
-
-            local argsStr = parseArgs(rawArgs or "")
+        -- 8. Function declaration: [static] <returnType> func_name(params) {
+        elseif not trimmed:find("=") and trimmed:match("^[%w_%s%*]+%s+([%w_]+)%s*%((.-)%)%s*{") then
+            local modifiers, funcName, rawParams = trimmed:match("^(.-)%s+([%w_]+)%s*%((.-)%)%s*{")
+            local isStatic = modifiers and modifiers:find("%f[%w_]static%f[^%w_]") ~= nil
+            local paramsStr = parseParams(rawParams)
             table.insert(blockStack, "func")
 
-            table.insert(out, string.format("function %s.new(%s)", currentClass, argsStr))
-
-            if currentBaseClass then
-                local cleanBaseArgs = baseArgs and transformStatement(baseArgs, false, nil) or ""
-                table.insert(out, string.format("    local self = %s.new(%s)", currentBaseClass, cleanBaseArgs))
-                table.insert(out, string.format("    setmetatable(self, %s)", currentClass))
+            if funcName == "main" then
+                hasMain = true
+                table.insert(out, string.format("local function main(%s)", paramsStr))
+            elseif isStatic then
+                table.insert(out, string.format("local function %s(%s)", funcName, paramsStr))
             else
-                table.insert(out, string.format("    local self = setmetatable({}, %s)", currentClass))
+                table.insert(out, string.format("function %s(%s)", funcName, paramsStr))
             end
 
-            for _, field in ipairs(classFields) do
-                table.insert(out, string.format("    self.%s = %s", field.name, field.val))
-            end
-            exports.hasConstructor = true
-
-        -- 7. Class Field declaration
-        elseif currentClass and blockStack[#blockStack] == "class" and trimmed:match("^[public%s|private%s|protected%s]*[%w_%[%]<>]+%s+([%w_]+)") and not trimmed:find("%(") then
-            local fieldName, defaultVal = trimmed:match("^[public%s|private%s|protected%s]*[%w_%[%]<>]+%s+([%w_]+)%s*=%s*(.-)%s*;?$")
-            if not fieldName then
-                fieldName = trimmed:match("^[public%s|private%s|protected%s]*[%w_%[%]<>]+%s+([%w_]+)%s*;?$")
-                defaultVal = "nil"
-            else
-                defaultVal = transformStatement(defaultVal, false, nil)
-            end
-            if fieldName then
-                table.insert(classFields, { name = fieldName, val = defaultVal })
-            end
-
-        -- 8. Method or Function declaration (supports virtual / override modifiers)
-        elseif trimmed:match("^[public%s|private%s|protected%s|static%s|virtual%s|override%s]*[%w_%[%]<>]+%s+([%w_]+)%s*%((.-)%)%s*{") then
-            local modifiers, funcName, rawArgs = trimmed:match("^(.-)%s*[%w_%[%]<>]+%s+([%w_]+)%s*%((.-)%)%s*{")
-            local isStatic = modifiers and modifiers:find("static") ~= nil
-            local argsStr = parseArgs(rawArgs)
-            table.insert(blockStack, "func")
-
-            if currentClass then
-                if isStatic then
-                    table.insert(out, string.format("function %s.%s(%s)", currentClass, funcName, argsStr))
-                else
-                    table.insert(out, string.format("function %s:%s(%s)", currentClass, funcName, argsStr))
-                end
-                if funcName == "Main" then
-                    exports.mainClass = currentClass
-                end
-            elseif isModule then
-                table.insert(out, string.format("function _M.%s(%s)", funcName, argsStr))
-            else
-                table.insert(out, string.format("local function %s(%s)", funcName, argsStr))
-                if funcName == "Main" then
-                    exports.hasMain = true
-                end
-            end
-
-        -- 9. For loops
+        -- 9. For loops: for (int i = 0; i < n; i++) {
         elseif trimmed:match("^for%s*%(") then
             local var, startVal, op, endVal = trimmed:match("^for%s*%(%s*[%w_]*%s*([%w_]+)%s*=%s*(.-)%s*;%s*[%w_]+%s*([<>]=?)%s*(.-)%s*;.-%)%s*{")
             if var then
@@ -302,127 +336,97 @@ transpile = function(source, isModule, baseDir)
         -- 10. Conditionals: if / else if / else
         elseif trimmed:match("^}%s*else%s+if%s*%(") then
             local cond = trimmed:match("^}%s*else%s+if%s*%((.-)%)%s*{")
-            cond = transformStatement(cond, currentClass ~= nil, currentBaseClass):gsub("!=", "~="):gsub("&&", " and "):gsub("||", " or ")
-            table.insert(out, "elseif " .. cond .. " then")
+            table.insert(out, "elseif " .. transformStatement(cond) .. " then")
         elseif trimmed:match("^}%s*else%s*{") then
             table.insert(out, "else")
         elseif trimmed:match("^if%s*%(") then
             local cond = trimmed:match("^if%s*%((.-)%)%s*{")
-            cond = transformStatement(cond, currentClass ~= nil, currentBaseClass):gsub("!=", "~="):gsub("&&", " and "):gsub("||", " or ")
-            table.insert(out, "if " .. cond .. " then")
+            table.insert(out, "if " .. transformStatement(cond) .. " then")
             table.insert(blockStack, "control")
 
         -- 11. While loops
         elseif trimmed:match("^while%s*%(") then
             local cond = trimmed:match("^while%s*%((.-)%)%s*{")
-            cond = transformStatement(cond, currentClass ~= nil, currentBaseClass):gsub("!=", "~="):gsub("&&", " and "):gsub("||", " or ")
-            table.insert(out, "while " .. cond .. " do")
+            table.insert(out, "while " .. transformStatement(cond) .. " do")
             table.insert(blockStack, "control")
 
-        -- 12. Closing brace }
-        elseif trimmed == "}" then
-            local closedBlock = table.remove(blockStack)
-            if closedBlock == "namespace" then
-                -- Namespace has no 'end' in Lua
-            elseif closedBlock == "class" then
-                if not exports.hasConstructor then
-                    table.insert(out, string.format("function %s.new(...)", currentClass))
-                    if currentBaseClass then
-                        table.insert(out, string.format("    local self = %s.new(...)", currentBaseClass))
-                        table.insert(out, string.format("    setmetatable(self, %s)", currentClass))
-                    else
-                        table.insert(out, string.format("    local self = setmetatable({}, %s)", currentClass))
-                    end
-                    for _, field in ipairs(classFields) do
-                        table.insert(out, string.format("    self.%s = %s", field.name, field.val))
-                    end
-                    table.insert(out, "    return self")
-                    table.insert(out, "end")
-                end
-                currentClass = nil
-                currentBaseClass = nil
-                classFields = {}
-                exports.hasConstructor = false
-            elseif closedBlock == "func" then
-                if currentClass and blockStack[#blockStack] == "class" then
-                    for i = #out, 1, -1 do
-                        if out[i]:match("^function " .. currentClass .. "%.new%(") then
-                            table.insert(out, "    return self")
-                            break
-                        elseif out[i]:match("^function ") then
-                            break
-                        end
-                    end
-                end
-                table.insert(out, "end")
+        -- 12. Multi-line table literal opening
+        elseif trimmed:match("{%s*$") and (trimmed:find("=") or trimmed:find("%(")) then
+            table.insert(out, transformStatement(trimmed))
+            table.insert(blockStack, "table")
+
+        -- 13. Closing brace } or };
+        elseif trimmed == "}" or trimmed == "};" or trimmed == "});" then
+            local closed = table.remove(blockStack)
+            if closed == "table" then
+                table.insert(out, (trimmed:gsub(";", "")))
             else
                 table.insert(out, "end")
             end
 
-        -- 13. Standard statements
+        -- 14. Standard statements
         elseif trimmed ~= "" then
-            local stmt = transformStatement(trimmed, currentClass ~= nil, currentBaseClass)
-            table.insert(out, stmt)
+            table.insert(out, transformStatement(trimmed))
         end
     end
 
     local body = table.concat(out, "\n")
-    if isModule then
-        return "local _M = {}\n" .. body .. "\nreturn _M"
-    else
-        if exports.mainClass then
-            body = body .. string.format("\n\nif %s and %s.Main then %s.Main({...}) end", exports.mainClass, exports.mainClass, exports.mainClass)
-        elseif exports.hasMain then
-            body = body .. "\n\nif Main then Main({...}) end"
-        end
-        return body
+    if hasMain then
+        body = body .. [[
+
+local __argv = {...}
+local __exitCode = main(#__argv, __argv)
+if type(__exitCode) == "number" and __exitCode ~= 0 then
+    printError("Process exited with code " .. tostring(__exitCode))
+end
+return __exitCode
+]]
     end
+    return body
 end
 
--- Run compilation
 local mainSource = readFile(inputPath)
 if not mainSource then
     printError("Error: Unable to read source file -> " .. inputPath)
     return
 end
 
-local compiledBody = transpile(mainSource, false, fs.getDir(inputPath))
+local compiledBody = transpile(mainSource, fs.getDir(inputPath))
 if hasCompileError or not compiledBody then
     return
 end
 
--- Generate final output bundle (without #!/bin/lua header)
+-- Build final Lua bundle with C stdio runtime helpers (no os.exit call)
 local bundle = {
-    "-- Compiled by lightSharp (lsc) for lightOS",
-    "local __EMBEDDED_ASSETS = {"
+    "-- Compiled by light (LightC) for lightOS",
+    "local __EMBEDDED_DATA = {"
 }
 
-for name, asset in pairs(embeddedAssets) do
-    if asset.type == "code" then
-        table.insert(bundle, string.format("    [%q] = { type = 'code', loader = function(__requireAsset)\n%s\n    end },", name, asset.data))
-    else
-        table.insert(bundle, string.format("    [%q] = { type = 'raw', data = %q },", name, asset.data))
-    end
+for k, v in pairs(embeddedAssets) do
+    table.insert(bundle, string.format("    [%q] = %q,", k, v))
 end
 
 table.insert(bundle, "}")
 table.insert(bundle, [[
-local __LOADED_ASSETS = {}
-local function __requireAsset(name)
-    if __LOADED_ASSETS[name] ~= nil then return __LOADED_ASSETS[name] end
-    local asset = __EMBEDDED_ASSETS[name]
-    if not asset then
-        printError("Runtime Error: Embedded asset '" .. tostring(name) .. "' not found!")
-        return nil
+local function __getEmbedded(name)
+    return __EMBEDDED_DATA[name]
+end
+
+local function printf(fmt, ...)
+    local formatted = string.format(tostring(fmt), ...)
+    write(formatted)
+end
+
+local function puts(str)
+    print(tostring(str))
+end
+
+local function exit(code)
+    code = tonumber(code) or 0
+    if code ~= 0 then
+        printError("Process exited with code " .. tostring(code))
     end
-    if asset.type == "code" then
-        local res = asset.loader(__requireAsset)
-        __LOADED_ASSETS[name] = res
-        return res
-    else
-        __LOADED_ASSETS[name] = asset.data
-        return asset.data
-    end
+    error("", 0)
 end
 ]])
 

@@ -9,6 +9,12 @@ ldk:
   lweb_included=false
   light_ver=1.0
   
+ .var/light/include/hello.lh:
+  // hello.lh
+  void print_hello(char* name) {
+ printf("Hello, %s!\n", name);
+  }
+  
  .var/light/lib/Net.ll:
   public class Downloader {
  public static bool Get(string url, string savePath) {
@@ -572,7 +578,517 @@ ldk:
  bin/light:
   local args = {...}
   if #args < 1 then
- print("Usage: light <input.ll> [output.lua]")
+ print("Usage: light <input.lc> [output]")
+ return
+  end
+  
+  local curDir = shell and shell.dir() or ""
+  local function resolvePath(p)
+ if p:sub(1, 1) == "/" then return p end
+ return fs.combine(curDir, p)
+  end
+  
+  local inputPath = resolvePath(args[1])
+  local outputPath = args[2] and resolvePath(args[2]) or (inputPath:gsub("%.[^%.]+$", "") .. ".lua")
+  
+  if not fs.exists(inputPath) then
+ printError("Error: File not found -> " .. inputPath)
+ return
+  end
+  
+  local function readFile(path)
+ local f = fs.open(path, "r")
+ if not f then return nil end
+ local content = f.readAll()
+ f.close()
+ return content
+  end
+  
+  local embeddedAssets = {}
+  local hasCompileError = false
+  local SYS_INC_DIR = "/.var/light/include/"
+  
+  -- Parse C typed arguments: "(int a, char* msg)" -> "a, msg"
+  local function parseArgs(rawArgs)
+ local trimmed = rawArgs:match("^%s*(.-)%s*$")
+ if trimmed == "" or trimmed == "void" then
+
+ return ""
+ end
+ local cleanArgs = {}
+ for arg in trimmed:gmatch("[^,]+") do
+
+ local argName = arg:match("([%w_]+)%s*%[?%s*%]?%s*$")
+
+ if argName then
+ table.insert(cleanArgs, argName)
+
+ end
+ end
+ return table.concat(cleanArgs, ", ")
+  end
+  
+  -- Protect string and char literals before operator replacement
+  local function protectStrings(str)
+ local strings = {}
+ local out = {}
+ local i = 1
+ local len = #str
+  
+ while i <= len do
+
+ local c = str:sub(i, i)
+
+ if c == '"' or c == "'" then
+ local quote = c
+ local j = i + 1
+ while j <= len do
+ local cj = str:sub(j, j)
+ if cj == "\\" then
+ j = j + 2
+ elseif cj == quote then
+ break
+ else
+ j = j + 1
+ end
+ end
+ local lit = str:sub(i, j)
+ table.insert(strings, lit)
+ table.insert(out, "\1STR" .. #strings .. "\2")
+ i = j + 1
+
+ else
+ table.insert(out, c)
+ i = i + 1
+
+ end
+ end
+  
+ return table.concat(out), strings
+  end
+  
+  local function restoreStrings(str, strings)
+ return (str:gsub("\1STR(%d+)\2", function(idx)
+
+ return strings[tonumber(idx)] or ""
+ end))
+  end
+  
+  -- Transform C-like statements and expressions into Lua
+  local function transformStatement(stmt)
+ local safe, strings = protectStrings(stmt)
+  
+ -- Strip comments and trailing semicolons
+ safe = safe:gsub("//.*$", "")
+ safe = safe:gsub(";%s*$", "")
+  
+ -- Standard C I/O shortcuts
+ safe = safe:gsub("%f[%w_]printf%s*%(", "write(string.format(")
+ if safe:find("write%(string%.format%(") then
+
+ safe = safe .. ")"
+ end
+ safe = safe:gsub("%f[%w_]puts%s*%(", "print(")
+  
+ -- Struct pointer member access: ptr->field -> ptr.field
+ safe = safe:gsub("%->", ".")
+  
+ -- Logical & comparison operators (!=, &&, ||, !)
+ safe = safe:gsub("!=", "__NEQ__")
+ safe = safe:gsub("&&", " and ")
+ safe = safe:gsub("||", " or ")
+ safe = safe:gsub("!", "not ")
+ safe = safe:gsub("__NEQ__", "~=")
+  
+ -- Compound assignments & increment/decrement: x += 5, i++, i--
+ local incVar = safe:match("^%s*([%w_%.]+)%s*%+%+%s*$")
+ if incVar then
+
+ safe = incVar .. " = " .. incVar .. " + 1"
+ end
+ local decVar = safe:match("^%s*([%w_%.]+)%s*%-%-%s*$")
+ if decVar then
+
+ safe = decVar .. " = " .. decVar .. " - 1"
+ end
+ safe = safe:gsub("^%s*([%w_%.]+)%s*([%+%-*/])=%s*(.+)$", "%1 = %1 %2 (%3)")
+  
+ -- C typed variable declarations:
+ -- Supports: int x = 5; char* name = "hi"; struct Player p = { ... }; const float PI = 3.14;
+ local declRest = safe:match("^%s*const%s+[%w_]+%s*[%*%s]+([%w_]+%s*=.*)$")
+ if not declRest then
+
+ declRest = safe:match("^%s*struct%s+[%w_]+%s*[%*%s]+([%w_]+%s*=.*)$")
+ end
+ if not declRest then
+
+ local dtype, rest = safe:match("^%s*([%w_]+)%s*[%*%s]+([%w_]+%s*,.-=.*)$")
+
+ if not dtype then
+ dtype, rest = safe:match("^%s*([%w_]+)%s*[%*%s]+([%w_]+%s*=.*)$")
+
+ end
+
+ local cTypes = {
+ int = true, float = true, double = true, char = true,
+ bool = true, void = true, long = true, short = true,
+ unsigned = true, size_t = true, auto = true, var = true
+
+ }
+
+ if dtype and cTypes[dtype] then
+ declRest = rest
+
+ end
+ end
+  
+ if declRest then
+
+ safe = "local " .. declRest
+ else
+
+ -- Uninitialized C variable declaration: int x; -> local x = nil
+
+ local uType, uName = safe:match("^%s*([%w_]+)%s*[%*%s]+([%w_]+)%s*$")
+
+ local cTypes = {
+ int = true, float = true, double = true, char = true,
+ bool = true, long = true, short = true, unsigned = true, size_t = true
+
+ }
+
+ if uType and cTypes[uType] and uName then
+ safe = "local " .. uName .. " = nil"
+
+ end
+ end
+  
+ -- NULL / true / false
+ safe = safe:gsub("%f[%w_]NULL%f[^%w_]", "nil")
+ safe = safe:gsub("%f[%w_]null%f[^%w_]", "nil")
+  
+ return restoreStrings(safe, strings)
+  end
+  
+  -- Resolve header/source file from /.var/light/include/
+  local function resolveInclude(target, baseDir, isSystem)
+ if not isSystem then
+
+ local localPath = target:sub(1, 1) == "/" and target or fs.combine(baseDir, target)
+
+ if fs.exists(localPath) and not fs.isDir(localPath) then
+ return localPath
+
+ end
+ end
+ local candidates = {
+
+ fs.combine(SYS_INC_DIR, target),
+
+ fs.combine(SYS_INC_DIR, target .. ".lh"),
+
+ fs.combine(SYS_INC_DIR, target .. ".lc"),
+
+ fs.combine(SYS_INC_DIR, target .. ".h")
+ }
+ for _, path in ipairs(candidates) do
+
+ if fs.exists(path) and not fs.isDir(path) then
+ return path
+
+ end
+ end
+ return nil
+  end
+  
+  -- Transpile C-like syntax to Lua
+  local function transpile(source, isHeader, baseDir)
+ local lines = {}
+ for line in (source .. "\n"):gmatch("(.-)\r?\n") do
+
+ table.insert(lines, line)
+ end
+  
+ local out = {}
+ local exports = {}
+ local blockStack = {} -- tracks "struct", "func", "control", "table"
+ local currentStruct = nil
+ local structFields = {}
+ local defines = {}
+  
+ for lineNum, line in ipairs(lines) do
+
+ if hasCompileError then return nil end
+
+ local trimmed = line:match("^%s*(.-)%s*$")
+  
+
+ -- Apply #define macros (outside strings)
+
+ if not trimmed:match("^#define%s+") then
+ local safeLine, strs = protectStrings(trimmed)
+ for k, v in pairs(defines) do
+ safeLine = safeLine:gsub("%f[%w_]" .. k .. "%f[^%w_]", v)
+ end
+ trimmed = restoreStrings(safeLine, strs)
+
+ end
+  
+
+ -- 1. Preprocessor: #define NAME VALUE
+
+ if trimmed:match("^#define%s+") then
+ local macroName, macroVal = trimmed:match("^#define%s+([%w_]+)%s+(.+)$")
+ if macroName and macroVal then
+ defines[macroName] = transformStatement(macroVal)
+ if not isHeader then
+ table.insert(out, string.format("local %s = %s", macroName, defines[macroName]))
+ end
+ end
+  
+
+ -- 2. Preprocessor: #embed "file.ext" as var_name (embeds raw asset)
+
+ elseif trimmed:match('^#embed%s+"') then
+ local assetFile, alias = trimmed:match('^#embed%s+"([^"]+)"%s+as%s+([%w_]+)%s*;?$')
+ if not assetFile then
+ assetFile = trimmed:match('^#embed%s+"([^"]+)"%s*;?$')
+ alias = assetFile and fs.getName(assetFile):gsub("[^%w_]", "_")
+ end
+ if assetFile and alias then
+ local fullAssetPath = assetFile:sub(1, 1) == "/" and assetFile or fs.combine(baseDir, assetFile)
+ local rawContent = readFile(fullAssetPath)
+ if not rawContent then
+ printError(string.format("Preprocessor Error (line %d): Failed to embed '%s'", lineNum, fullAssetPath))
+ hasCompileError = true
+ return nil
+ end
+ local assetKey = fs.getName(assetFile)
+ embeddedAssets[assetKey] = { type = "raw", data = rawContent }
+ table.insert(out, string.format('local %s = __requireAsset("%s")', alias, assetKey))
+ else
+ printError(string.format("Syntax Error (line %d): Invalid #embed directive", lineNum))
+ hasCompileError = true
+ return nil
+ end
+  
+
+ -- 3. Preprocessor: #include "file.lh" or #include <stdio.lh>
+
+ elseif trimmed:match("^#include%s+") then
+ local target = trimmed:match('^#include%s+"([^"]+)"')
+ local isSystem = false
+ if not target then
+ target = trimmed:match("^#include%s+<([^>]+)>")
+ isSystem = true
+ end
+ if target then
+ local incPath = resolveInclude(target, baseDir, isSystem)
+ if not incPath then
+ printError(string.format("Include Error (line %d): Header '%s' not found", lineNum, target))
+ hasCompileError = true
+ return nil
+ end
+ local incContent = readFile(incPath)
+ if not incContent then
+ printError(string.format("Include Error (line %d): Cannot read '%s'", lineNum, incPath))
+ hasCompileError = true
+ return nil
+ end
+ local compiledHeader = transpile(incContent, true, fs.getDir(incPath))
+ if hasCompileError then return nil end
+ table.insert(out, "-- Begin include: " .. target)
+ table.insert(out, compiledHeader)
+ table.insert(out, "-- End include: " .. target)
+ else
+ printError(string.format("Syntax Error (line %d): Invalid #include directive", lineNum))
+ hasCompileError = true
+ return nil
+ end
+  
+
+ -- 4. Single-line comments // -> --
+
+ elseif trimmed:match("^//") then
+ table.insert(out, (line:gsub("//", "--", 1)))
+  
+
+ -- 5. Struct declaration: struct Player {
+
+ elseif trimmed:match("^struct%s+([%w_]+)%s*{") then
+ local structName = trimmed:match("^struct%s+([%w_]+)%s*{")
+ currentStruct = structName
+ structFields = {}
+ table.insert(blockStack, "struct")
+ table.insert(out, string.format("local %s = {}", structName))
+  
+
+ -- 6. Struct field inside struct { ... }
+
+ elseif currentStruct and blockStack[#blockStack] == "struct" and not trimmed:find("%(") and trimmed ~= "}" then
+ local fName, fVal = trimmed:match("^[%w_%*%s]+%s+([%w_]+)%s*=%s*(.-)%s*;?$")
+ if not fName then
+ fName = trimmed:match("^[%w_%*%s]+%s+([%w_]+)%s*;?$")
+ fVal = "nil"
+ else
+ fVal = transformStatement(fVal)
+ end
+ if fName then
+ table.insert(structFields, { name = fName, val = fVal })
+ end
+  
+
+ -- 7. Function declaration: [static] <returnType> func_name(args) {
+
+ elseif not trimmed:find("=") and trimmed:match("^[%w_%*%s]+%s+([%w_]+)%s*%((.-)%)%s*{") then
+ local modifiers, funcName, rawArgs = trimmed:match("^(.-)%s*([%w_]+)%s*%((.-)%)%s*{")
+ local isStatic = modifiers and modifiers:find("%f[%w_]static%f[^%w_]") ~= nil
+ local argsStr = parseArgs(rawArgs)
+ table.insert(blockStack, "func")
+  
+ if isStatic or isHeader then
+ table.insert(out, string.format("local function %s(%s)", funcName, argsStr))
+ else
+ table.insert(out, string.format("function %s(%s)", funcName, argsStr))
+ end
+  
+ if funcName == "main" then
+ exports.hasMain = true
+ end
+  
+
+ -- 8. For loop: for (int i = 0; i < n; i++) {
+
+ elseif trimmed:match("^for%s*%(") then
+ local var, startVal, op, endVal = trimmed:match("^for%s*%(%s*[%w_]*%s*([%w_]+)%s*=%s*(.-)%s*;%s*[%w_]+%s*([<>]=?)%s*(.-)%s*;.-%)%s*{")
+ if var then
+ local limit = (op == "<") and ("(" .. endVal .. ") - 1") or endVal
+ table.insert(out, string.format("for %s = %s, %s do", var, startVal, limit))
+ table.insert(blockStack, "control")
+ else
+ printError(string.format("Syntax Error (line %d): Malformed 'for' loop", lineNum))
+ hasCompileError = true
+ return nil
+ end
+  
+
+ -- 9. Conditionals: if / else if / else
+
+ elseif trimmed:match("^}%s*else%s+if%s*%(") then
+ local cond = trimmed:match("^}%s*else%s+if%s*%((.-)%)%s*{")
+ table.insert(out, "elseif " .. transformStatement(cond) .. " then")
+
+ elseif trimmed:match("^}%s*else%s*{") then
+ table.insert(out, "else")
+
+ elseif trimmed:match("^if%s*%(") then
+ local cond = trimmed:match("^if%s*%((.-)%)%s*{")
+ table.insert(out, "if " .. transformStatement(cond) .. " then")
+ table.insert(blockStack, "control")
+  
+
+ -- 10. While loop: while (...) {
+
+ elseif trimmed:match("^while%s*%(") then
+ local cond = trimmed:match("^while%s*%((.-)%)%s*{")
+ table.insert(out, "while " .. transformStatement(cond) .. " do")
+ table.insert(blockStack, "control")
+  
+
+ -- 11. Table / struct initializer opening: struct Player p = { or var arr = {
+
+ elseif trimmed:match("{%s*$") and (trimmed:find("=") or trimmed:find("%(")) then
+ table.insert(out, transformStatement(trimmed))
+ table.insert(blockStack, "table")
+  
+
+ -- 12. Closing brace }
+
+ elseif trimmed == "}" or trimmed == "};" or trimmed == "});" then
+ local closedBlock = table.remove(blockStack)
+ if closedBlock == "table" then
+ table.insert(out, (trimmed:gsub(";", "")))
+ elseif closedBlock == "struct" then
+ -- Generate constructor helper new_<StructName>()
+ table.insert(out, string.format("local function new_%s(init)", currentStruct))
+ table.insert(out, " local obj = init or {}")
+ for _, f in ipairs(structFields) do
+ table.insert(out, string.format(" if obj.%s == nil then obj.%s = %s end", f.name, f.name, f.val))
+ end
+ table.insert(out, " return obj")
+ table.insert(out, "end")
+ currentStruct = nil
+ structFields = {}
+ else
+ table.insert(out, "end")
+ end
+  
+
+ -- 13. Standard statements
+
+ elseif trimmed ~= "" then
+ table.insert(out, transformStatement(trimmed))
+
+ end
+ end
+  
+ local body = table.concat(out, "\n")
+ if not isHeader and exports.hasMain then
+
+ body = body .. "\n\nif main then local _args = {...}; os.exit(main(#_args, _args) or 0) end"
+ end
+ return body
+  end
+  
+  -- Run compilation
+  local mainSource = readFile(inputPath)
+  if not mainSource then
+ printError("Error: Unable to read source file -> " .. inputPath)
+ return
+  end
+  
+  local compiledBody = transpile(mainSource, false, fs.getDir(inputPath))
+  if hasCompileError or not compiledBody then
+ return
+  end
+  
+  -- Generate final output bundle
+  local bundle = {
+ "-- Compiled by LightC (light) for lightOS",
+ "local __EMBEDDED_ASSETS = {"
+  }
+  
+  for name, asset in pairs(embeddedAssets) do
+ table.insert(bundle, string.format(" [%q] = %q,", name, asset.data))
+  end
+  
+  table.insert(bundle, "}")
+  table.insert(bundle, [[
+  local function __requireAsset(name)
+ local data = __EMBEDDED_ASSETS[name]
+ if data == nil then
+
+ printError("Runtime Error: Embedded asset '" .. tostring(name) .. "' not found!")
+ end
+ return data
+  end
+  ]])
+  
+  table.insert(bundle, compiledBody)
+  
+  local outFile = fs.open(outputPath, "w")
+  if not outFile then
+ printError("Error: Failed to write output file -> " .. outputPath)
+ return
+  end
+  outFile.write(table.concat(bundle, "\n"))
+  outFile.close()
+  
+  print("Compiled successfully: " .. outputPath)
+ bin/lsc:
+  local args = {...}
+  if #args < 1 then
+ print("Usage: lsc <input.ll> [output.lua]")
  return
   end
   
@@ -1079,7 +1595,6 @@ ldk:
   outFile.close()
   
   print("Compiled successfully: " .. outputPath)
-  
  lib/gelaxy/button.lua:
   -- Copyright (C) 2026 redbuttontheare@gmail.com
   --
@@ -2539,5 +3054,5 @@ ldk:
   return lapi
  package.cfg:
   name=ldk
-  ver=3.0
+  ver=4.0
   author=lightOS Team
